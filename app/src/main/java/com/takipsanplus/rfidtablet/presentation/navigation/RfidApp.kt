@@ -186,7 +186,9 @@ fun RfidApp() {
                     factory = ShipmentViewModel.Factory(
                         ServiceLocator.provideUserPreferences(context),
                         ServiceLocator.provideConsignmentRepository(),
-                        ServiceLocator.providePackagesRepository()
+                        ServiceLocator.providePackagesRepository(),
+                        ServiceLocator.provideOperationRepository(),
+                        ServiceLocator.provideSupportRepository()
                     )
                 )
                 val shipmentState by shipmentViewModel.state.collectAsState()
@@ -201,10 +203,16 @@ fun RfidApp() {
                     onNewShipment = shipmentViewModel::showNewShipmentDialog,
                     onShowCloseConsignment = shipmentViewModel::showCloseConsignmentDialog,
                     onShowDeletePackage = shipmentViewModel::showDeletePackageDialog,
+                    onShowEditPackage = shipmentViewModel::showEditPackageDialog,
+                    onUpdateEditPackageField = shipmentViewModel::updateEditPackageField,
+                    onUpdateEditPackageValue = shipmentViewModel::updateEditPackageValue,
+                    onUpdateEditPackageSecondaryValue = shipmentViewModel::updateEditPackageSecondaryValue,
+                    onConfirmEditPackage = shipmentViewModel::confirmEditPackage,
                     onShowDeleteSelected = shipmentViewModel::showDeleteSelectedPackagesDialog,
                     onSelectAllVisiblePackages = { ids -> shipmentViewModel.selectAllPackages(ids) },
                     onShowMerge = shipmentViewModel::showMergeDialog,
                     onToggleScan = shipmentViewModel::toggleScanning,
+                    onUpdateCurrentEan = shipmentViewModel::updateCurrentEan,
                     onDismissShipmentError = shipmentViewModel::clearShipmentError,
                     onDismissDialog = shipmentViewModel::dismissDialog,
                     onRetryConsignments = shipmentViewModel::refreshConsignments,
@@ -212,6 +220,9 @@ fun RfidApp() {
                     onUpdateNewShipmentDraftName = shipmentViewModel::updateNewShipmentDraftName,
                     onUpdateNewShipmentDraftExpectedCount = shipmentViewModel::updateNewShipmentDraftExpectedCount,
                     onUpdateNewShipmentDraftDeliveryDate = shipmentViewModel::updateNewShipmentDraftDeliveryDate,
+                    onUpdateNewShipmentCountryCode = shipmentViewModel::updateNewShipmentCountryCode,
+                    onUpdateNewShipmentSsccCode = shipmentViewModel::updateNewShipmentSsccCode,
+                    onImportNewShipmentRows = shipmentViewModel::importNewShipmentRows,
                     onUpdateNewShipmentSelectedConsigneeId = shipmentViewModel::updateNewShipmentSelectedConsigneeId,
                     onConfirmNew = shipmentViewModel::confirmNewShipment,
                     onConfirmDelete = shipmentViewModel::confirmDeletePackage,

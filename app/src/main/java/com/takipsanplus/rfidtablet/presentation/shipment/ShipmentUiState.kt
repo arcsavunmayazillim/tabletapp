@@ -5,6 +5,7 @@ import com.takipsanplus.rfidtablet.data.model.consignment.SizeQuantity
 import com.takipsanplus.rfidtablet.data.model.packages.FindPackageData
 import com.takipsanplus.rfidtablet.data.model.ShipmentPackageUi
 import com.takipsanplus.rfidtablet.data.model.ShipmentSummaryUi
+import com.takipsanplus.rfidtablet.domain.operation.PackageEditField
 
 sealed interface SizeTotalsDialogState {
     data object Hidden : SizeTotalsDialogState
@@ -35,6 +36,8 @@ data class ShipmentUiState(
     val isFindPackageLookupActive: Boolean = false,
     /** Unique EPCs collected in the current packet-close window (from reader settings). */
     val currentBatchEpcCount: Int = 0,
+    val uncertainEpcCount: Int = 0,
+    val currentEan: String = "",
     val packetCloseSeconds: Int = 5,
     val isSubmittingBatch: Boolean = false,
     val shipmentError: String? = null,
@@ -60,6 +63,11 @@ sealed interface ShipmentDialog {
         val draftName: String = "",
         val draftExpectedCount: String = "",
         val draftDeliveryDate: String = "",
+        val draftCountryCode: String = "",
+        val countries: List<String> = emptyList(),
+        val draftSsccCode: String = "",
+        val importedRowsText: String = "",
+        val importedRowCount: Int = 0,
         val consignees: List<ConsigneeData> = emptyList(),
         val isLoadingConsignees: Boolean = false,
         val consigneesLoadError: String? = null,
@@ -68,6 +76,14 @@ sealed interface ShipmentDialog {
     ) : ShipmentDialog
     data class DeletePackages(val packageIds: List<String>) : ShipmentDialog
     data class MergePackages(val packageIds: List<String>) : ShipmentDialog
+    data class EditPackage(
+        val packageId: String,
+        val field: PackageEditField = PackageEditField.SIZE,
+        val value: String = "",
+        val secondaryValue: String = "",
+        val boxTypes: List<Pair<Int, String>> = emptyList(),
+        val isSubmitting: Boolean = false
+    ) : ShipmentDialog
     data class CloseConsignment(val isSubmitting: Boolean = false) : ShipmentDialog
     data class EditShipment(
         val draftName: String = "",

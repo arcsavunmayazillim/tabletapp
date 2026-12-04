@@ -2,10 +2,12 @@ package com.takipsanplus.rfidtablet.presentation.device
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,9 +15,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -35,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -67,9 +79,6 @@ fun DeviceSelectionScreen(
         uiState.devices.filter { it.deviceType.contains("box", ignoreCase = true) }
     }
 
-    var expanded by remember { mutableStateOf(false) }
-    var dropdownWidth by remember { mutableIntStateOf(0) }
-    val selectedDevice = boxDevices.firstOrNull { it.id == uiState.selectedDeviceId }
     val isWide = LocalConfiguration.current.smallestScreenWidthDp >= 600
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -89,41 +98,26 @@ fun DeviceSelectionScreen(
 
         Box(
             modifier = Modifier
-                .fillMaxWidth(if (isWide) 0.75f else 0.88f)
-                .fillMaxHeight(if (isWide) 0.85f else 0.80f)
-                .shadow(elevation = 6.dp, shape = RectangleShape)
-                .clip(RoundedCornerShape(10.dp))
-                .background(DeviceBg),
+                .fillMaxWidth(if (isWide) 0.74f else 0.9f)
+                .widthIn(max = 640.dp)
+                .shadow(elevation = 18.dp, shape = RoundedCornerShape(30.dp))
+                .clip(RoundedCornerShape(30.dp))
+                .background(Color(0xFFF8FBFF)),
             contentAlignment = Alignment.Center
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth(if (isWide) 0.55f else 0.85f)
-                    .padding(vertical = 16.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.u_logs_logo),
-                    contentDescription = "U-LOGS",
-                    modifier = Modifier
-                        .height(if (isWide) 90.dp else 68.dp)
-                        .fillMaxWidth(if (isWide) 0.65f else 0.80f),
-                    contentScale = ContentScale.Fit
-                )
-
-                Spacer(Modifier.height(if (isWide) 50.dp else 36.dp))
-
-                Text(
-                    text = localizedString(R.string.device_selection_subtitle, language),
-                    fontSize = if (isWide) 20.sp else 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = DeviceDark,
-                    textAlign = TextAlign.Center,
-                    lineHeight = if (isWide) 28.sp else 24.sp
-                )
-
-                Spacer(Modifier.height(if (isWide) 24.dp else 14.dp))
+                Box(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF09234D), Color(0xFF1557C8)))).padding(horizontal = 30.dp, vertical = if (isWide) 28.dp else 22.dp)) {
+                    Column {
+                        Text(localizedString(R.string.device_brand_label, language), color = Color(0xFF9EC9FF), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Spacer(Modifier.height(12.dp))
+                        Text(localizedString(R.string.device_selection_subtitle, language), color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (isWide) 26.sp else 21.sp, lineHeight = if (isWide) 32.sp else 27.sp)
+                    }
+                }
+                Column(Modifier.fillMaxWidth().padding(horizontal = if (isWide) 30.dp else 20.dp, vertical = 24.dp)) {
 
                 if (uiState.isLoading) {
                     Box(
@@ -145,65 +139,31 @@ fun DeviceSelectionScreen(
                         )
                     }
                 } else {
-                    val density = LocalDensity.current
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { dropdownWidth = it.width }
-                    ) {
-                        OutlinedTextField(
-                            modifier = Modifier.fillMaxWidth(),
-                            value = selectedDevice?.name
-                                ?: localizedString(R.string.select_device_placeholder, language),
-                            onValueChange = {},
-                            readOnly = true,
-                            enabled = false,
-                            singleLine = true,
-                            textStyle = androidx.compose.ui.text.TextStyle(
-                                fontSize = if (isWide) 18.sp else 16.sp
-                            ),
-                            trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(
-                                disabledTextColor = Color(0xFF1C1B1F),
-                                disabledBorderColor = Color(0xFF79747E),
-                                disabledTrailingIconColor = Color(0xFF49454F),
-                                disabledLabelColor = Color(0xFF49454F),
-                            )
-                        )
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .clickable { expanded = !expanded }
-                        )
-                        DropdownMenu(
-                            expanded = expanded,
-                            onDismissRequest = { expanded = false },
-                            modifier = Modifier
-                                .width(with(density) { dropdownWidth.toDp() })
-                                .background(DeviceBg)
-                        ) {
-                            boxDevices.forEach { device ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "${device.name} (${device.ipAddress})",
-                                            fontSize = if (isWide) 18.sp else 16.sp
-                                        )
-                                    },
-                                    onClick = {
-                                        onDeviceSelected(device.id)
-                                        expanded = false
-                                    },
-                                    modifier = Modifier.background(DeviceBg)
-                                )
+                    Text(localizedString(R.string.select_device_placeholder, language), color = Color(0xFF53657B), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        boxDevices.forEach { device ->
+                            val selected = device.id == uiState.selectedDeviceId
+                            val shape = RoundedCornerShape(18.dp)
+                            Row(
+                                Modifier.fillMaxWidth().clip(shape).background(if (selected) Color(0xFFE6F0FF) else Color.White)
+                                    .border(if (selected) 2.dp else 1.dp, if (selected) DeviceBlue else Color(0xFFDCE5F0), shape)
+                                    .clickable { onDeviceSelected(device.id) }.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) DeviceBlue else Color(0xFFEAF2FC)), contentAlignment = Alignment.Center) {
+                                    Text(localizedString(R.string.device_rf_badge, language), color = if (selected) Color.White else DeviceBlue, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                                    Text(device.name, color = DeviceDark, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                    Text(device.ipAddress, color = Color(0xFF64748B), fontSize = 13.sp)
+                                }
+                                if (selected) Icon(Icons.Default.Check, contentDescription = null, tint = DeviceBlue)
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(if (isWide) 20.dp else 12.dp))
+                    Spacer(Modifier.height(if (isWide) 24.dp else 18.dp))
 
                     Button(
                         onClick = onContinueClick,
@@ -212,7 +172,7 @@ fun DeviceSelectionScreen(
                             .fillMaxWidth()
                             .height(if (isWide) 56.dp else 52.dp),
                         shape = RoundedCornerShape(32.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = DeviceBlue)
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
                     ) {
                         Text(
                             text = localizedString(R.string.continue_action, language),
@@ -221,6 +181,7 @@ fun DeviceSelectionScreen(
                             color = Color.White
                         )
                     }
+                }
                 }
             }
         }

@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import com.takipsanplus.rfidtablet.data.network.BridgePlusConnectionController
 import com.takipsanplus.rfidtablet.data.network.DeviceConnectionState
 import com.takipsanplus.rfidtablet.data.local.UserPreferences
-import android.util.Log
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
@@ -17,16 +16,19 @@ import kotlinx.coroutines.launch
 class CountingViewModel(
     private val userPreferences: UserPreferences
 ) : ViewModel() {
-    private companion object {
-        const val TAG = "RFIDTabletCounting"
-    }
-
     private val _uiState = kotlinx.coroutines.flow.MutableStateFlow(CountingUiState())
     val uiState: StateFlow<CountingUiState> = _uiState.asStateFlow()
 
     private val uniqueSet = LinkedHashSet<String>()
 
     init {
+        viewModelScope.launch {
+            BridgePlusConnectionController.scanStartFailures.collect {
+                if (_uiState.value.isReading) {
+                    _uiState.update { it.copy(isReading = false, showDisconnectedWarning = true) }
+                }
+            }
+        }
         viewModelScope.launch {
             BridgePlusConnectionController.state.collectLatest { state ->
                 val isConnected = state is DeviceConnectionState.Connected
@@ -50,7 +52,6 @@ class CountingViewModel(
                 if (normalized.isBlank()) return@collect
 
                 if (uniqueSet.add(normalized)) {
-                    Log.d(TAG, "Unique EPC added: $normalized (count=${uniqueSet.size})")
                     _uiState.update { current ->
                         current.copy(
                             uniqueEpcs = uniqueSet.toList(),

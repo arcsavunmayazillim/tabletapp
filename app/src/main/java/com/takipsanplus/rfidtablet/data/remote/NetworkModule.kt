@@ -9,10 +9,11 @@ import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 
 object NetworkModule {
-    private const val BASE_URL = "http://api.takipsanplus.com/"
+    private const val BASE_URL = "https://api.takipsanplus.com/"
 
     private val logger = HttpLoggingInterceptor().apply {
-        level = HttpLoggingInterceptor.Level.BODY
+        // Login credentials and session tokens are sent in query parameters by this API.
+        level = HttpLoggingInterceptor.Level.NONE
     }
 
     private val client = OkHttpClient.Builder()
@@ -37,4 +38,6 @@ object NetworkModule {
     val consignmentApi: ConsignmentApiService = retrofit.create(ConsignmentApiService::class.java)
 
     val packagesApi: PackagesApiService = retrofit.create(PackagesApiService::class.java)
+    val operationApi: OperationApiService = retrofit.create(OperationApiService::class.java)
+    val supportApi: SupportApiService = retrofit.create(SupportApiService::class.java)
 }

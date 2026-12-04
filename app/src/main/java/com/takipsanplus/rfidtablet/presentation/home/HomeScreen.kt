@@ -76,7 +76,7 @@ import com.takipsanplus.rfidtablet.presentation.theme.PrimaryBlue
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-private val ModuleCardHeight = 188.dp
+private val ModuleCardHeight = 300.dp
 
 @Composable
 fun HomeScreen(
@@ -151,7 +151,7 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(
                     horizontal = if (isWide) 18.dp else 12.dp,
-                    vertical = 12.dp
+                    vertical = if (isWide) 24.dp else 16.dp
                 ),
             verticalArrangement = Arrangement.Top
         ) {
@@ -173,6 +173,7 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             if (isWide) {
+                Spacer(modifier = Modifier.weight(0.85f))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -281,7 +282,7 @@ private fun HomeHeroHeader(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
+                        contentDescription = localizedString(R.string.back_action, language),
                         tint = ExecutiveInk,
                         modifier = Modifier.size(20.dp)
                     )
@@ -302,16 +303,16 @@ private fun HomeHeroHeader(
                 )
             }
 
-            IconButton(
-                onClick = onLogout,
-                modifier = Modifier.size(42.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                    contentDescription = "Logout",
-                    tint = PrimaryBlue,
-                    modifier = Modifier.size(20.dp)
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HomeNotifications(language)
+                IconButton(onClick = onLogout, modifier = Modifier.size(42.dp)) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = localizedString(R.string.logout_action, language),
+                        tint = PrimaryBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
@@ -501,7 +502,7 @@ private fun PremiumModuleCard(
             modifier = Modifier
                 .matchParentSize()
                 .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = if (isWide) Arrangement.Top else Arrangement.SpaceBetween
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -529,6 +530,7 @@ private fun PremiumModuleCard(
                     )
                 }
             }
+            if (isWide) Spacer(modifier = Modifier.weight(0.55f))
             Column {
                 Text(
                     text = title,
@@ -546,6 +548,7 @@ private fun PremiumModuleCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (isWide) Spacer(modifier = Modifier.weight(0.45f))
         }
     }
 }

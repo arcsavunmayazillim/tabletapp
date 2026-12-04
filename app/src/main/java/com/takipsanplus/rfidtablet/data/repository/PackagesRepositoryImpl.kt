@@ -68,34 +68,7 @@ class PackagesRepositoryImpl(
         companyId: Int,
         body: PackageZaraRequestModel
     ): Response<PackageZaraStoreResponseModel> {
-        val normalizedToken = normalizeToken(token)
-        var last = api.addPackageZaraStore(
-            authorization = normalizedToken,
-            companyId = companyId,
-            body = body
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.addPackageZaraStore(
-            authorization = "Bearer $normalizedToken",
-            companyId = companyId,
-            body = body
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.addPackageZaraStore(
-            token = normalizedToken,
-            companyId = companyId,
-            body = body
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.addPackageZaraStore(
-            tokenQuery = normalizedToken,
-            companyId = companyId,
-            body = body
-        )
-        return last
+        return api.addPackageZaraStore(tokenQuery = normalizeToken(token), companyId = companyId, body = body)
     }
 
     private fun describeFailedAddPackage(
@@ -131,18 +104,7 @@ class PackagesRepositoryImpl(
         companyId: Int,
         body: CombinePackageRequestModel
     ): Response<CombinePackageResponseModel> {
-        val normalizedToken = normalizeToken(token)
-        var last = api.combinePackages(authorization = normalizedToken, companyId = companyId, data = body)
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.combinePackages(authorization = "Bearer $normalizedToken", companyId = companyId, data = body)
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.combinePackages(token = normalizedToken, companyId = companyId, data = body)
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.combinePackages(tokenQuery = normalizedToken, companyId = companyId, data = body)
-        return last
+        return api.combinePackages(tokenQuery = normalizeToken(token), companyId = companyId, data = body)
     }
 
     private suspend fun requestDeleteWithFallback(
@@ -150,18 +112,7 @@ class PackagesRepositoryImpl(
         companyId: Int,
         body: DeletePackageRequestModel
     ): Response<DeletePackagesResponseModel> {
-        val normalizedToken = normalizeToken(token)
-        var last = api.deletePackages(authorization = normalizedToken, companyId = companyId, data = body)
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.deletePackages(authorization = "Bearer $normalizedToken", companyId = companyId, data = body)
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.deletePackages(token = normalizedToken, companyId = companyId, data = body)
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.deletePackages(tokenQuery = normalizedToken, companyId = companyId, data = body)
-        return last
+        return api.deletePackages(tokenQuery = normalizeToken(token), companyId = companyId, data = body)
     }
 
     override suspend fun getPackages(token: String, consignmentId: Int): Result<List<PackageData>> {
@@ -173,7 +124,8 @@ class PackagesRepositoryImpl(
                     throw IllegalStateException("Packages request failed")
                 }
                 val rows = body.data
-                if (rows.isEmpty()) {
+                if (rows.isEmpty() || (rows.all { it.id == 0 } &&
+                        body.errorMessage.contains("paket bulunamadı", ignoreCase = true))) {
                     return@runCatching emptyList()
                 }
                 if (body.status.equals("success", ignoreCase = true)) {

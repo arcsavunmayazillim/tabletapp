@@ -72,13 +72,12 @@ class DeviceSelectionViewModel(
                             )
                         }
                         .onSuccess { devices ->
-                            val default = devices.firstOrNull { d -> isBoxDeviceType(d.deviceType) }
                             _uiState.update {
                                 it.copy(
                                     isLoading = false,
                                     devices = devices,
-                                    selectedDeviceId = default?.id,
-                                    selectedDeviceName = default?.name.orEmpty()
+                                    selectedDeviceId = null,
+                                    selectedDeviceName = ""
                                 )
                             }
                         }
@@ -98,6 +97,7 @@ class DeviceSelectionViewModel(
             if (selectedDevice == null || selectedDevice.name.isBlank()) {
                 _messages.emit(UiMessage.Resource(R.string.error_select_device))
             } else {
+                userPreferences.saveSelectedDeviceId(selectedDevice.id)
                 _events.emit(DeviceSelectionEvent.NavigateHome(selectedDevice.name))
             }
         }

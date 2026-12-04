@@ -2,6 +2,7 @@ package com.takipsanplus.rfidtablet.presentation.login
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.takipsanplus.rfidtablet.R
 import com.takipsanplus.rfidtablet.presentation.common.AppLanguage
 import com.takipsanplus.rfidtablet.presentation.common.localizedString
+import com.takipsanplus.rfidtablet.presentation.common.PremiumScreenBackdrop
 
 private val LoginDark = Color(0xFF000842)
 private val LoginBlue = Color(0xFF2B7CB0)
@@ -90,6 +92,7 @@ fun LoginScreen(
             .fillMaxSize()
             .background(LoginBg)
     ) {
+        PremiumScreenBackdrop()
         if (isWide) {
             TabletLayout(
                 uiState = uiState,
@@ -127,79 +130,35 @@ private fun TabletLayout(
     onLanguageChanged: (AppLanguage) -> Unit,
     onLoginClick: () -> Unit
 ) {
-    Row(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Image(
+            painter = painterResource(id = R.drawable.bg_pat3),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            alpha = 0.35f
+        )
         Box(
             modifier = Modifier
-                .fillMaxHeight()
-                .weight(0.27f)
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.warehouse_bg),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight(0.85f)
-                    .fillMaxWidth(0.52f)
-                    .shadow(elevation = 8.dp, shape = RectangleShape)
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(Color(0xFF318CC6), Color(0xFF0E334B)),
-                            start = androidx.compose.ui.geometry.Offset(0f, 0f),
-                            end = androidx.compose.ui.geometry.Offset(0f, Float.POSITIVE_INFINITY)
-                        )
-                    )
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
+                .widthIn(max = 620.dp)
+                .fillMaxWidth(0.72f)
+                .shadow(18.dp, RoundedCornerShape(28.dp))
+                .background(Brush.verticalGradient(listOf(Color.White, Color(0xFFF2F7FF))), RoundedCornerShape(28.dp))
+                .border(1.dp, Color(0xFFD9E8FA), RoundedCornerShape(28.dp))
+                .padding(horizontal = 48.dp, vertical = 42.dp),
             contentAlignment = Alignment.Center
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.bg_pat),
-                contentDescription = null,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.75f)
-                    .graphicsLayer {
-                        rotationZ = -20f
-                        scaleX = 1.35f
-                        scaleY = 1.35f
-                    },
-                contentScale = ContentScale.Crop,
-                alpha = 0.55f
+            LoginForm(
+                uiState = uiState,
+                passwordVisible = passwordVisible,
+                onPasswordVisibleToggle = onPasswordVisibleToggle,
+                onUsernameChanged = onUsernameChanged,
+                onPasswordChanged = onPasswordChanged,
+                onRememberMeChanged = onRememberMeChanged,
+                onLanguageChanged = onLanguageChanged,
+                onLoginClick = onLoginClick,
+                modifier = Modifier.fillMaxWidth()
             )
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxWidth(0.84f)
-                    .fillMaxHeight(0.85f)
-                    .shadow(elevation = 4.dp, shape = RectangleShape)
-                    .background(Color(0xFFF3F4F9)),
-                contentAlignment = Alignment.Center
-            ) {
-                LoginForm(
-                    uiState = uiState,
-                    passwordVisible = passwordVisible,
-                    onPasswordVisibleToggle = onPasswordVisibleToggle,
-                    onUsernameChanged = onUsernameChanged,
-                    onPasswordChanged = onPasswordChanged,
-                    onRememberMeChanged = onRememberMeChanged,
-                    onLanguageChanged = onLanguageChanged,
-                    onLoginClick = onLoginClick,
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth(0.65f)
-                )
-            }
         }
     }
 }
@@ -220,6 +179,7 @@ private fun PhoneLayout(
             .fillMaxSize()
             .background(LoginBg)
     ) {
+        PremiumScreenBackdrop()
         val configuration = LocalConfiguration.current
         val screenHeight = configuration.screenHeightDp.dp
         val screenWidth = configuration.screenWidthDp.dp
@@ -239,7 +199,7 @@ private fun PhoneLayout(
 
         Image(
             painter = painterResource(id = R.drawable.u_logs_logo),
-            contentDescription = "U-LOGS",
+            contentDescription = localizedString(R.string.shipment_ulogs_logo_cd, uiState.selectedLanguage),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = logoTopPadding)
@@ -298,7 +258,7 @@ private fun LoginForm(
         if (showLogo) {
             Image(
                 painter = painterResource(id = R.drawable.u_logs_logo),
-                contentDescription = "U-LOGS",
+                contentDescription = localizedString(R.string.shipment_ulogs_logo_cd, uiState.selectedLanguage),
                 modifier = Modifier
                     .height(if (compact) 42.dp else 72.dp)
                     .fillMaxWidth(if (compact) 0.5f else 0.6f),

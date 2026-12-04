@@ -60,34 +60,7 @@ class ConsignmentRepositoryImpl(
         companyId: Int,
         body: AddConsignmentZaraRequestModel
     ): Response<com.takipsanplus.rfidtablet.data.model.consignment.AddConsigmentResponseModel> {
-        val normalizedToken = normalizeToken(token)
-        var last = api.addConsignmentZaraStore(
-            authorization = normalizedToken,
-            companyId = companyId,
-            body = body
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.addConsignmentZaraStore(
-            authorization = "Bearer $normalizedToken",
-            companyId = companyId,
-            body = body
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.addConsignmentZaraStore(
-            token = normalizedToken,
-            companyId = companyId,
-            body = body
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.addConsignmentZaraStore(
-            tokenQuery = normalizedToken,
-            companyId = companyId,
-            body = body
-        )
-        return last
+        return api.addConsignmentZaraStore(tokenQuery = normalizeToken(token), companyId = companyId, body = body)
     }
 
     private suspend fun requestCloseConsignmentWithFallback(
@@ -95,34 +68,7 @@ class ConsignmentRepositoryImpl(
         companyId: Int,
         consignmentId: Int
     ): Response<com.takipsanplus.rfidtablet.data.model.consignment.CloseConsignmentResponseModel> {
-        val normalizedToken = normalizeToken(token)
-        var last = api.closeConsignment(
-            authorization = normalizedToken,
-            companyId = companyId,
-            consignmentId = consignmentId
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.closeConsignment(
-            authorization = "Bearer $normalizedToken",
-            companyId = companyId,
-            consignmentId = consignmentId
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.closeConsignment(
-            token = normalizedToken,
-            companyId = companyId,
-            consignmentId = consignmentId
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.closeConsignment(
-            tokenQuery = normalizedToken,
-            companyId = companyId,
-            consignmentId = consignmentId
-        )
-        return last
+        return api.closeConsignment(tokenQuery = normalizeToken(token), companyId = companyId, consignmentId = consignmentId)
     }
 
     private suspend fun requestSizeTotalsWithFallback(
@@ -272,30 +218,7 @@ class ConsignmentRepositoryImpl(
         token: String,
         body: com.takipsanplus.rfidtablet.data.model.consignment.UpdateConsignmentRequestModel
     ): Response<com.takipsanplus.rfidtablet.data.model.consignment.ConsignmentResponseModel> {
-        val normalizedToken = normalizeToken(token)
-        var last = api.updateConsignment(
-            authorization = normalizedToken,
-            body = body
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.updateConsignment(
-            authorization = "Bearer $normalizedToken",
-            body = body
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.updateConsignment(
-            token = normalizedToken,
-            body = body
-        )
-        if (last.isSuccessful && isSuccessStatus(last.body()?.status)) return last
-
-        last = api.updateConsignment(
-            tokenQuery = normalizedToken,
-            body = body
-        )
-        return last
+        return api.updateConsignment(tokenQuery = normalizeToken(token), body = body)
     }
 
     override suspend fun updateConsignment(

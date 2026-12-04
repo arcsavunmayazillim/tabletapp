@@ -43,6 +43,9 @@ sealed interface DeviceConnectionState {
     data class Error(val message: String) : DeviceConnectionState
 }
 
+data class TunnelEvent(val name: String, val data: JSONObject)
+data class ReaderCapabilities(val minPower: Int, val maxPower: Int)
+
 object BridgePlusConnectionController {
     private const val TAG = "BridgePlus"
     private const val PORT = 5000
@@ -63,6 +66,8 @@ object BridgePlusConnectionController {
 
     private val _state = MutableStateFlow<DeviceConnectionState>(DeviceConnectionState.Disconnected)
     val state: StateFlow<DeviceConnectionState> = _state
+    private val _capabilities = MutableStateFlow<ReaderCapabilities?>(null)
+    val capabilities: StateFlow<ReaderCapabilities?> = _capabilities
 
     private val _messages = MutableSharedFlow<UiMessage>()
     val messages: SharedFlow<UiMessage> = _messages.asSharedFlow()
@@ -73,9 +78,17 @@ object BridgePlusConnectionController {
     private val _barcodeEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val barcodeEvents: SharedFlow<String> = _barcodeEvents.asSharedFlow()
 
+    private val _tunnelEvents = MutableSharedFlow<TunnelEvent>(extraBufferCapacity = 32)
+    val tunnelEvents: SharedFlow<TunnelEvent> = _tunnelEvents.asSharedFlow()
+    private val _scanStartFailures = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val scanStartFailures: SharedFlow<String> = _scanStartFailures.asSharedFlow()
+    private val recentTunnelEvents = LinkedHashMap<String, Long>()
+
     // WebSocket state
     private var webSocket: WebSocket? = null
     private var currentIp: String? = null
+    private var connectionGeneration = 0L
+    @Volatile private var scanRequested = false
 
     // BLE state
     private var currentGatt: BluetoothGatt? = null
@@ -86,41 +99,51 @@ object BridgePlusConnectionController {
     // ─────────────────────── WebSocket ───────────────────────
 
     fun connect(ipAddress: String) {
-        if (ipAddress.isBlank()) return
-        disconnectBleInternal()
-        currentIp = ipAddress
-        _state.value = DeviceConnectionState.Connecting
-
-        // Cihaza WebSocket moduna geçmesini söyle, ardından bağlan
-        scope.launch {
-            setProtocol(ipAddress, "WEB")
-            openWebSocket(ipAddress)
+        val host = ipAddress.trim()
+        val octets = host.split('.')
+        if (octets.size != 4 || octets.any { part -> part.isEmpty() || part.length > 3 ||
+                part.any { !it.isDigit() } || (part.toIntOrNull() ?: 256) !in 0..255 }) {
+            val error = "Geçerli bir IPv4 adresi girin"
+            if (_state.value !is DeviceConnectionState.Connected) _state.value = DeviceConnectionState.Error(error)
+            scope.launch { _messages.emit(UiMessage.Text(error)) }
+            return
         }
+        disconnectBleInternal()
+        val generation = ++connectionGeneration
+        stopPreviousScanIfRequested()
+        webSocket?.cancel()
+        webSocket = null
+        currentIp = host
+        _state.value = DeviceConnectionState.Connecting
+        // Protocol değiştirme cihazı yeniden başlatabilir; normal bağlantıda çağrılmaz.
+        openWebSocket(host, generation)
     }
 
-    private fun openWebSocket(ipAddress: String) {
+    private fun openWebSocket(ipAddress: String, generation: Long) {
         val request = Request.Builder()
             .url("ws://$ipAddress:$PORT/rfid/stream")
             .build()
 
-        webSocket?.cancel()
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (generation != connectionGeneration) { webSocket.close(1000, "Eski bağlantı"); return }
                 Log.d(TAG, "WS onOpen: $ipAddress")
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                Log.d(TAG, "WS msg: ${text.take(300)}")
+                if (generation != connectionGeneration) return
                 handleWsMessage(text, ipAddress)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (generation != connectionGeneration) return
                 Log.e(TAG, "WS failure: ${t.message}")
                 _state.value = DeviceConnectionState.Error(t.message.orEmpty())
                 scope.launch { _messages.emit(UiMessage.Text("Bağlantı hatası: ${t.message}")) }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (generation != connectionGeneration) return
                 Log.d(TAG, "WS closed: $code $reason")
                 if (_state.value !is DeviceConnectionState.Error) {
                     _state.value = DeviceConnectionState.Disconnected
@@ -133,7 +156,11 @@ object BridgePlusConnectionController {
         try {
             val json = JSONObject(text)
             if (json.has("code") && json.optString("code") == "DEVICE_INFO") {
-                val deviceName = json.optJSONObject("data")
+                val info = json.optJSONObject("data")
+                _capabilities.value = if (info?.has("min_rf_power") == true && info.has("max_rf_power")) {
+                    ReaderCapabilities(info.optInt("min_rf_power"), info.optInt("max_rf_power"))
+                } else null
+                val deviceName = info
                     ?.optString("device_name").takeIf { !it.isNullOrBlank() } ?: ip
                 _state.value = DeviceConnectionState.Connected(deviceName, ip, ConnectionType.WebSocket)
                 scope.launch { _messages.emit(UiMessage.Text("$deviceName bağlandı")) }
@@ -145,15 +172,38 @@ object BridgePlusConnectionController {
                     val b = json.optJSONObject("data")?.optString("barcode").orEmpty().trim()
                     if (b.isNotBlank()) scope.launch { _barcodeEvents.emit(b) }
                 }
+                "TUNNEL_EVENT" -> handleTunnelEvent(json)
             }
         } catch (e: Throwable) {
             Log.w(TAG, "WS parse error: ${e.message}")
         }
     }
 
+    private fun handleTunnelEvent(json: JSONObject) {
+        val name = json.optString("name")
+        val data = json.optJSONObject("data") ?: return
+        if (name.isBlank()) return
+        if (name == "barcode_scan" || name == "weigh_complete") {
+            val key = if (name == "barcode_scan" && data.has("ts")) {
+                "$name:${data.optLong("ts")}:${data.optString("barcode1")}:${data.optString("barcode2")}"
+            } else {
+                "$name:${data.toString()}"
+            }
+            val now = System.currentTimeMillis()
+            synchronized(recentTunnelEvents) {
+                recentTunnelEvents.entries.removeAll { now - it.value > 2_000L }
+                if (key in recentTunnelEvents) return
+                recentTunnelEvents[key] = now
+            }
+        }
+        scope.launch { _tunnelEvents.emit(TunnelEvent(name, data)) }
+    }
+
     // ─────────────────────── BLE ───────────────────────
 
-    fun connectBle(device: BluetoothDevice, context: Context, deviceIp: String = "") {
+    fun connectBle(device: BluetoothDevice, context: Context) {
+        connectionGeneration++
+        stopPreviousScanIfRequested()
         webSocket?.cancel()
         webSocket = null
         currentIp = null
@@ -161,10 +211,7 @@ object BridgePlusConnectionController {
         disconnectBleInternal()
         _state.value = DeviceConnectionState.Connecting
 
-        // IP biliniyorsa cihaza BT moduna geçmesini söyle
-        if (deviceIp.isNotBlank()) {
-            scope.launch { setProtocol(deviceIp, "BT") }
-        }
+        // Bridge Plus v1.6 protocol API yalnız WEB ve USB kabul eder.
 
         try {
             currentGatt = device.connectGatt(
@@ -315,48 +362,53 @@ object BridgePlusConnectionController {
 
     // ─────────────────────── Ortak ───────────────────────
 
-    /**
-     * BLE taramasından önce çağrılır.
-     * Mevcut WebSocket bağlantısını kapatır ve cihaza HTTP üzerinden "BT" moduna
-     * geçmesini söyler. Tamamlandığında çağıran taraf BLE taramasını başlatabilir.
-     * IP bilinmiyorsa (blank) sadece WS kapatılır, protocol komutu atlanır.
-     */
-    suspend fun prepareForBle(deviceIp: String) {
+    /** BLE taramasından önce mevcut WebSocket bağlantısını kapatır. */
+    fun prepareForBle() {
+        connectionGeneration++
+        stopPreviousScanIfRequested()
         // WebSocket'i temizle
         webSocket?.close(1000, "BLE moduna geçiliyor")
         webSocket = null
         currentIp = null
         _state.value = DeviceConnectionState.Disconnected
 
-        if (deviceIp.isNotBlank()) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                setProtocol(deviceIp, "BT")
-            }
-        }
     }
 
     fun disconnect() {
+        connectionGeneration++
+        stopPreviousScanIfRequested()
         webSocket?.close(1000, "Kullanıcı bağlantıyı kesti")
         webSocket = null
         currentIp = null
         disconnectBleInternal()
         _state.value = DeviceConnectionState.Disconnected
+        _capabilities.value = null
     }
 
     fun startScan() {
-        if (currentIp != null) {
-            scope.launch { postScanAction(currentIp!!, "start") }
+        val ip = currentIp
+        if (ip != null) {
+            scanRequested = true
+            scope.launch { postScanAction(ip, "start") }
         } else {
             writeBleCommand("""{"action":"start"}""")
         }
     }
 
     fun stopScan() {
-        if (currentIp != null) {
-            scope.launch { postScanAction(currentIp!!, "stop") }
+        val ip = currentIp
+        if (ip != null) {
+            scanRequested = false
+            scope.launch { postScanAction(ip, "stop") }
         } else {
             writeBleCommand("""{"action":"stop"}""")
         }
+    }
+
+    private fun stopPreviousScanIfRequested() {
+        val ip = currentIp
+        if (scanRequested && ip != null) scope.launch { postScanAction(ip, "stop") }
+        scanRequested = false
     }
 
     private fun disconnectBleInternal() {
@@ -386,7 +438,15 @@ object BridgePlusConnectionController {
      * Cihazın mevcut anten güçlerini ve okuyucu ayarlarını okur.
      * Bağlantı kurulduğunda UI'ı güncellemek için kullanılır.
      */
-    data class DeviceReaderConfig(val ant1: Int, val ant2: Int, val ant3: Int, val ant4: Int)
+    data class DeviceReaderConfig(
+        val ant1: Int, val ant2: Int, val ant3: Int, val ant4: Int,
+        val activePorts: Set<Int> = emptySet(),
+        val region: String = "EU",
+        val session: Int = 1,
+        val reportRssi: Boolean = true,
+        val readTid: Boolean = false,
+        val searchMode: String? = null
+    )
 
     suspend fun readReaderConfig(ip: String): DeviceReaderConfig? {
         if (ip.isBlank()) return null
@@ -403,9 +463,12 @@ object BridgePlusConnectionController {
                     val data = json.optJSONObject("data") ?: return@withContext null
                     val powers = data.optJSONArray("antenna_powers") ?: return@withContext null
                     var a1 = 0; var a2 = 0; var a3 = 0; var a4 = 0
+                    val activePorts = mutableSetOf<Int>()
                     for (i in 0 until powers.length()) {
                         val item = powers.optJSONObject(i) ?: continue
-                        when (item.optInt("port")) {
+                        val port = item.optInt("port")
+                        if (port in 1..4) activePorts += port
+                        when (port) {
                             1 -> a1 = item.optDouble("power_dbm").toInt()
                             2 -> a2 = item.optDouble("power_dbm").toInt()
                             3 -> a3 = item.optDouble("power_dbm").toInt()
@@ -413,7 +476,14 @@ object BridgePlusConnectionController {
                         }
                     }
                     Log.d(TAG, "readReaderConfig → ant[$a1, $a2, $a3, $a4]")
-                    DeviceReaderConfig(a1, a2, a3, a4)
+                    DeviceReaderConfig(
+                        a1, a2, a3, a4, activePorts,
+                        region = data.optString("region", "EU"),
+                        session = data.optInt("session", 1),
+                        reportRssi = data.optBoolean("report_rssi", true),
+                        readTid = data.optBoolean("read_tid", false),
+                        searchMode = data.optString("search_mode").takeIf { it.isNotBlank() && it != "null" }
+                    )
                 }
             } catch (e: Throwable) {
                 Log.w(TAG, "readReaderConfig failed: ${e.message}")
@@ -427,56 +497,66 @@ object BridgePlusConnectionController {
      * Anten güçlerini ve okuyucu ayarlarını cihaza gönderir.
      * Ayarlar kaydedildiğinde çağrılır.
      */
-    fun applyReaderConfig(ip: String, ant1: Int, ant2: Int, ant3: Int, ant4: Int) {
-        if (ip.isBlank()) return
-        scope.launch {
-            try {
-                val antennaPowers = JSONArray().apply {
-                    listOf(1 to ant1, 2 to ant2, 3 to ant3, 4 to ant4).forEach { (port, power) ->
-                        put(JSONObject().apply {
-                            put("port", port)
-                            put("power_dbm", power.toDouble())
-                        })
+    suspend fun applyReaderConfig(
+        ip: String, ant1: Int, ant2: Int, ant3: Int, ant4: Int,
+        region: String? = null, session: Int? = null,
+        reportRssi: Boolean? = null, readTid: Boolean? = null,
+        searchMode: String? = null
+    ): Result<Unit> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                require(ip.isNotBlank()) { "Cihaz IP adresi eksik" }
+                val url = "http://$ip:$PORT/api/takipsan/v1/rfid/config"
+                val config = httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+                    require(response.isSuccessful) { "Cihaz ayarları okunamadı: HTTP ${response.code}" }
+                    val root = JSONObject(response.body?.string().orEmpty())
+                    require(root.optString("status") == "success") { root.optString("message", "Cihaz ayarları okunamadı") }
+                    root.optJSONObject("data") ?: error("Cihaz ayarları boş")
+                }
+                val configuredPorts = config.optJSONArray("antenna_powers") ?: error("Anten bilgisi boş")
+                val requested = mapOf(1 to ant1, 2 to ant2, 3 to ant3, 4 to ant4)
+                val powers = JSONArray()
+                for (index in 0 until configuredPorts.length()) {
+                    val existing = configuredPorts.optJSONObject(index) ?: continue
+                    val port = existing.optInt("port")
+                    val power = requested[port] ?: continue
+                    powers.put(JSONObject(existing.toString()).put("power_dbm", power.toDouble()))
+                }
+                require(powers.length() > 0) { "Cihazda kullanılabilir anten bulunamadı" }
+                config.put("antenna_powers", powers)
+                if (region != null) config.put("region", region)
+                if (session != null) config.put("session", session)
+                if (reportRssi != null) config.put("report_rssi", reportRssi)
+                if (readTid != null) config.put("read_tid", readTid)
+                config.put("search_mode", searchMode ?: JSONObject.NULL)
+                val request = Request.Builder().url(url)
+                    .put(config.toString().toRequestBody("application/json".toMediaType())).build()
+                httpClient.newCall(request).execute().use { response ->
+                    val root = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+                    if (!response.isSuccessful || root?.optString("status") != "success") {
+                        error(root?.optString("detail")?.takeIf { it.isNotBlank() }
+                            ?: root?.optString("message")?.takeIf { it.isNotBlank() }
+                            ?: "Cihaz ayarları kaydedilemedi: HTTP ${response.code}")
                     }
                 }
-                val bodyStr = JSONObject().apply {
-                    put("region", "EU")
-                    put("session", 1)
-                    put("report_rssi", false)
-                    put("read_tid", false)
-                    put("search_mode", "SingleTarget")
-                    put("rf_mode", 1002)
-                    put("antenna_powers", antennaPowers)
-                }.toString()
-                val request = Request.Builder()
-                    .url("http://$ip:$PORT/api/takipsan/v1/rfid/config")
-                    .put(bodyStr.toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpClient.newCall(request).execute().use {
-                    Log.d(TAG, "applyReaderConfig → ${it.code}")
+                val verified = readReaderConfig(ip) ?: error("Cihaz ayarı geri okunamadı")
+                val actual = listOf(verified.ant1, verified.ant2, verified.ant3, verified.ant4)
+                for (index in 0 until powers.length()) {
+                    val port = powers.optJSONObject(index)?.optInt("port") ?: continue
+                    if (port !in 1..4) continue
+                    val wanted = requested.getValue(port)
+                    if (actual[port - 1] != wanted) {
+                        error("Cihaz anten $port için $wanted dBm isteğini onayladı, ancak ${actual[port - 1]} dBm okundu")
+                    }
                 }
-            } catch (e: Throwable) {
-                Log.w(TAG, "applyReaderConfig failed: ${e.message}")
+                if (region != null && verified.region != region) error("Cihaz bölge ayarını uygulamadı")
+                if (session != null && verified.session != session) error("Cihaz oturum ayarını uygulamadı")
+                if (reportRssi != null && verified.reportRssi != reportRssi) error("Cihaz RSSI ayarını uygulamadı")
+                if (readTid != null && verified.readTid != readTid) error("Cihaz TID ayarını uygulamadı")
+                if (verified.searchMode != searchMode) error("Cihaz arama modunu uygulamadı")
+                Unit
             }
         }
-    }
-
-    /** Cihazın streaming protokolünü değiştirir: "WEB" | "BT" | "USB" */
-    private fun setProtocol(ip: String, protocol: String) {
-        try {
-            val body = """{"protocol":"$protocol"}""".toRequestBody("application/json".toMediaType())
-            val request = Request.Builder()
-                .url("http://$ip:$PORT/api/takipsan/v1/rfid/protocol")
-                .post(body)
-                .build()
-            httpClient.newCall(request).execute().use {
-                Log.d(TAG, "setProtocol $protocol → ${it.code}")
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "setProtocol failed: ${e.message}")
-            // Hata olsa bile bağlantıya devam et
-        }
-    }
 
     private fun postScanAction(ip: String, action: String) {
         try {
@@ -485,9 +565,32 @@ object BridgePlusConnectionController {
                 .url("http://$ip:$PORT/api/takipsan/v1/rfid/scan")
                 .post(body)
                 .build()
-            httpClient.newCall(request).execute().use {}
+            httpClient.newCall(request).execute().use { response ->
+                val payload = response.body?.string().orEmpty()
+                val result = runCatching { JSONObject(payload) }.getOrNull()
+                if (!response.isSuccessful || result?.optString("status") != "success") {
+                    val detail = result?.optString("detail").orEmpty()
+                    val message = result?.optString("message").orEmpty()
+                    val error = detail.ifBlank { message.ifBlank { "HTTP ${response.code}" } }
+                    scope.launch { _messages.emit(UiMessage.Text("Tarama komutu başarısız: $error")) }
+                    if (action == "start") {
+                        scanRequested = false
+                        _scanStartFailures.tryEmit(error)
+                    }
+                    Log.w(TAG, "scan $action failed: ${result?.optString("code") ?: response.code}")
+                } else if (action == "start" && !scanRequested) {
+                    // Kullanıcı start isteği sürerken bağlantıyı kapatmış olabilir.
+                    postScanAction(ip, "stop")
+                }
+                Unit
+            }
         } catch (e: Throwable) {
             Log.w(TAG, "scan $action failed: ${e.message}")
+            scope.launch { _messages.emit(UiMessage.Text("Tarama komutu başarısız: ${e.message}")) }
+            if (action == "start") {
+                scanRequested = false
+                _scanStartFailures.tryEmit(e.message ?: "Bağlantı hatası")
+            }
         }
     }
 

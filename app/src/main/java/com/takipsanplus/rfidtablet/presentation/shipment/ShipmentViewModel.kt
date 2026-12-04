@@ -8,6 +8,15 @@ import com.takipsanplus.rfidtablet.data.network.DeviceConnectionState
 import com.takipsanplus.rfidtablet.data.local.UserPreferences
 import com.takipsanplus.rfidtablet.data.model.ShipmentPackageUi
 import com.takipsanplus.rfidtablet.data.model.ShipmentSummaryUi
+import com.takipsanplus.rfidtablet.domain.operation.OperationProfile
+import com.takipsanplus.rfidtablet.domain.operation.ZaraPackageAdapter
+import com.takipsanplus.rfidtablet.domain.operation.NewConsignmentInput
+import com.takipsanplus.rfidtablet.domain.operation.NewPackageInput
+import com.takipsanplus.rfidtablet.domain.operation.ImportRowsParser
+import com.takipsanplus.rfidtablet.domain.operation.InditexTagClassifier
+import com.takipsanplus.rfidtablet.domain.operation.PackageEditField
+import com.takipsanplus.rfidtablet.domain.operation.SupportEndpoint
+import com.takipsanplus.rfidtablet.data.repository.SupportRepository
 import com.takipsanplus.rfidtablet.data.model.consignment.AddConsignmentZaraRequestModel
 import com.takipsanplus.rfidtablet.data.model.consignment.ConsignmentData
 import com.takipsanplus.rfidtablet.data.model.consignment.ZaraDataList
@@ -18,13 +27,11 @@ import com.takipsanplus.rfidtablet.data.model.packages.CombinePackageRequestMode
 import com.takipsanplus.rfidtablet.data.model.packages.DeletePackageData
 import com.takipsanplus.rfidtablet.data.model.packages.DeletePackageDataList
 import com.takipsanplus.rfidtablet.data.model.packages.DeletePackageRequestModel
-import com.takipsanplus.rfidtablet.data.model.packages.PackageEpcData
 import com.takipsanplus.rfidtablet.data.model.packages.AddPackageZaraResult
-import com.takipsanplus.rfidtablet.data.model.packages.PackageZaraDataList
-import com.takipsanplus.rfidtablet.data.model.packages.PackageZaraRequestModel
 import com.takipsanplus.rfidtablet.data.model.packages.toShipmentPackageUi
 import com.takipsanplus.rfidtablet.data.repository.ConsignmentRepository
 import com.takipsanplus.rfidtablet.data.repository.PackagesRepository
+import com.takipsanplus.rfidtablet.data.repository.OperationRepository
 import android.util.Log
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -44,7 +51,9 @@ import kotlinx.coroutines.sync.withLock
 class ShipmentViewModel(
     private val userPreferences: UserPreferences,
     private val consignmentRepository: ConsignmentRepository,
-    private val packagesRepository: PackagesRepository
+    private val packagesRepository: PackagesRepository,
+    private val operationRepository: OperationRepository,
+    private val supportRepository: SupportRepository
 ) : ViewModel() {
 
     private companion object {
@@ -56,8 +65,11 @@ class ShipmentViewModel(
 
     private var shipmentStore: MutableMap<String, ShipmentSummaryUi> = linkedMapOf()
     private var packageStore: MutableMap<String, MutableList<ShipmentPackageUi>> = linkedMapOf()
+    private var consigneeProfiles: Map<Int, OperationProfile> = emptyMap()
+    private var knownEanCodes: Set<String> = emptySet()
 
     private val windowBuffer = LinkedHashSet<String>()
+    private val alarmBuffer = LinkedHashSet<String>()
     /** Son EPC sonrası paket kapatma süresi (idle) için zamanlayıcı; flush ayrı coroutine'te. */
     private var packetIdleJob: Job? = null
     private val flushMutex = Mutex()
@@ -67,10 +79,33 @@ class ShipmentViewModel(
 
     /** Sunucuda veya bu oturumda zaten kayıtlı EPC anahtarları (trim + uppercase); tekrar gönderilmez. */
     private val committedEpcKeysByShipment = ConcurrentHashMap<String, MutableSet<String>>()
+    private val uncertainEpcsByShipment = ConcurrentHashMap<String, MutableSet<String>>(
+        userPreferences.getUncertainReads().mapValues { it.value.toMutableSet() }
+    )
     private val epcRegistryLock = Any()
     private val findPackageMutex = Mutex()
+    private var pendingCreatedShipmentName: String? = null
+    private var shipmentIdsBeforeCreation: Set<String> = emptySet()
 
     init {
+        viewModelScope.launch {
+            BridgePlusConnectionController.scanStartFailures.collect { error ->
+                if (_state.value.isScanning) {
+                    stopScanningInternal(sendStopCommand = false)
+                    _state.update { it.copy(shipmentError = "scan_start_failed|$error") }
+                }
+            }
+        }
+        viewModelScope.launch {
+            BridgePlusConnectionController.state.collect { connection ->
+                if (connection is DeviceConnectionState.Connected || !_state.value.isScanning) return@collect
+                packetIdleJob?.cancel()
+                packetIdleJob = null
+                flushWindowBufferInternal()
+                stopScanningInternal(sendStopCommand = false)
+                _state.update { it.copy(shipmentError = "device_disconnected") }
+            }
+        }
         viewModelScope.launch {
             BridgePlusConnectionController.epcEvents.collect { epc ->
                 if (!_state.value.isScanning) return@collect
@@ -89,10 +124,12 @@ class ShipmentViewModel(
                     set
                 }
                 if (key in blocked) return@collect
+                val security = shipmentStore[sid]?.profile == OperationProfile.INDITEX &&
+                    InditexTagClassifier.isSecurityTag(key)
                 var newEpc = false
                 val count = synchronized(windowBuffer) {
-                    newEpc = windowBuffer.add(key)   // false → already in buffer this window
-                    windowBuffer.size
+                    newEpc = if (security) alarmBuffer.add(key) else windowBuffer.add(key)
+                    windowBuffer.size + alarmBuffer.size
                 }
                 _state.update { it.copy(currentBatchEpcCount = count) }
                 // Idle timer'ı yalnızca gerçekten yeni bir EPC geldiğinde başlat/sıfırla.
@@ -119,7 +156,7 @@ class ShipmentViewModel(
     private fun rebuildCommittedEpcKeysLocked(sid: String) {
         val keys = packageStore[sid]
             ?.asSequence()
-            ?.flatMap { it.epcs.asSequence() }
+            ?.flatMap { (it.epcs + it.securityEpcs).asSequence() }
             ?.map { normalizeEpcKey(it) }
             ?.filter { it.isNotBlank() }
             ?.toMutableSet()
@@ -163,7 +200,15 @@ class ShipmentViewModel(
             }
             _state.update { it.copy(isLoadingShipments = true, listLoadErrorKey = null) }
             consignmentRepository.getConsignments(token, companyId)
-                .onSuccess { rows -> applyConsignmentRows(rows) }
+                .onSuccess { rows ->
+                    consignmentRepository.getConsignees(token, companyId)
+                        .onSuccess { consignees ->
+                            consigneeProfiles = consignees.associate { c ->
+                                c.id to OperationProfile.fromViewId(c.viewId)
+                            }
+                        }
+                    applyConsignmentRows(rows)
+                }
                 .onFailure { e ->
                     _state.update {
                         it.copy(
@@ -185,7 +230,8 @@ class ShipmentViewModel(
         for (row in rows) {
             val sid = row.consignmentKey()
             val localPkgs = preservedPkg[sid] ?: mutableListOf()
-            val ui = row.toShipmentSummaryUi(localPkgs.size)
+            val mapped = row.toShipmentSummaryUi(localPkgs.size)
+            val ui = mapped.copy(profile = consigneeProfiles[mapped.consigneeId] ?: mapped.profile)
             newShipmentStore[sid] = ui
             preservedPkg[sid] = localPkgs
         }
@@ -194,9 +240,16 @@ class ShipmentViewModel(
         syncEpcRegistryWithPackageStore()
         syncCounts()
         val sel = _state.value.selectedShipmentId
+        val createdName = pendingCreatedShipmentName
+        val createdId = if (createdName != null) shipmentStore.values.firstOrNull { row ->
+            row.id !in shipmentIdsBeforeCreation && row.name.startsWith(createdName, ignoreCase = true)
+        }?.id else null
+        pendingCreatedShipmentName = null
+        shipmentIdsBeforeCreation = emptySet()
         val nextSel = when {
+            createdId != null -> createdId
             sel != null && shipmentStore.containsKey(sel) -> sel
-            else -> shipmentStore.keys.firstOrNull()
+            else -> null
         }
         _state.update {
             it.copy(
@@ -204,21 +257,52 @@ class ShipmentViewModel(
                 listLoadErrorKey = null,
                 shipments = shipmentStore.values.toList(),
                 selectedShipmentId = nextSel,
+                successfulCreationRequestId = it.successfulCreationRequestId + if (createdId != null) 1 else 0,
+                uncertainEpcCount = nextSel?.let { id -> uncertainEpcsByShipment[id]?.size } ?: 0,
                 packages = nextSel?.let { id -> packageStore[id].orEmpty().toList() } ?: emptyList()
             )
         }
         nextSel?.let { loadPackages(it) }
+        nextSel?.let { loadEanCodesIfNeeded(it) }
+    }
+
+    private fun loadEanCodesIfNeeded(sid: String) {
+        if (shipmentStore[sid]?.profile != OperationProfile.DECATHLON) return
+        val token = userPreferences.getSessionToken() ?: return
+        val companyId = userPreferences.getSessionCompanyId() ?: return
+        viewModelScope.launch {
+            operationRepository.eanCodes(token, companyId)
+                .onSuccess { knownEanCodes = it }
+                .onFailure { error -> _state.update { it.copy(shipmentError = error.message ?: "ean_list_failed") } }
+        }
     }
 
     private fun loadPackages(sid: String) {
+        val profile = shipmentStore[sid]?.profile ?: OperationProfile.UNKNOWN
+        if (profile == OperationProfile.UNKNOWN) {
+            _state.update {
+                it.copy(
+                    isLoadingPackages = false,
+                    packages = if (it.selectedShipmentId == sid) emptyList() else it.packages
+                )
+            }
+            return
+        }
         val token = userPreferences.getSessionToken() ?: return
         val remoteId = shipmentStore[sid]?.consignmentRemoteId ?: return
         if (remoteId <= 0) return
         viewModelScope.launch {
             _state.update { it.copy(isLoadingPackages = true) }
-            packagesRepository.getPackages(token, remoteId)
-                .onSuccess { rows ->
-                    val apiPkgs = rows.map { it.toShipmentPackageUi(sid) }
+            val result = if (profile == OperationProfile.INDITEX) {
+                packagesRepository.getPackages(token, remoteId).map { rows -> rows.map { it.toShipmentPackageUi(sid) } }
+            } else {
+                operationRepository.packages(token, profile, remoteId, sid)
+            }
+            result.onSuccess { apiPkgs ->
+                    val serverEpcs = apiPkgs.flatMap { it.epcs + it.securityEpcs }.map(::normalizeEpcKey).toSet()
+                    uncertainEpcsByShipment[sid]?.removeAll(serverEpcs)
+                    if (uncertainEpcsByShipment[sid]?.isEmpty() == true) uncertainEpcsByShipment.remove(sid)
+                    userPreferences.saveUncertainReads(sid, uncertainEpcsByShipment[sid].orEmpty())
                     val old = packageStore[sid].orEmpty()
                     val localOnly = old.filter { it.extraFields["source"] == "local_scan" }
                     val merged = (apiPkgs + localOnly).distinctBy { it.id }
@@ -228,6 +312,7 @@ class ShipmentViewModel(
                     _state.update {
                         it.copy(
                             isLoadingPackages = false,
+                            uncertainEpcCount = if (it.selectedShipmentId == sid) uncertainEpcsByShipment[sid]?.size ?: 0 else it.uncertainEpcCount,
                             shipments = shipmentStore.values.toList(),
                             packages = if (it.selectedShipmentId == sid) merged else it.packages
                         )
@@ -287,6 +372,10 @@ class ShipmentViewModel(
         _state.update { it.copy(shipmentError = null) }
     }
 
+    fun updateCurrentEan(value: String) {
+        _state.update { it.copy(currentEan = value.trim().take(32)) }
+    }
+
     fun dismissAddPackageWarning() {
         _state.update { it.copy(addPackageWarningMessage = null) }
     }
@@ -339,6 +428,7 @@ class ShipmentViewModel(
         packetIdleJob?.cancel()
         packetIdleJob = null
         synchronized(windowBuffer) { windowBuffer.clear() }
+        synchronized(windowBuffer) { alarmBuffer.clear() }
         BridgePlusConnectionController.startScan()
         _state.update {
             it.copy(
@@ -390,6 +480,8 @@ class ShipmentViewModel(
         _state.update {
             it.copy(
                 selectedShipmentId = id,
+                currentEan = "",
+                uncertainEpcCount = uncertainEpcsByShipment[id]?.size ?: 0,
                 packages = packageStore[id].orEmpty().toList(),
                 expandedPackageIds = emptySet(),
                 selectedPackageIds = emptySet(),
@@ -404,6 +496,7 @@ class ShipmentViewModel(
         }
         rebuildCommittedEpcKeys(id)
         loadPackages(id)
+        loadEanCodesIfNeeded(id)
     }
 
     fun togglePackageExpanded(packageId: String) {
@@ -455,13 +548,12 @@ class ShipmentViewModel(
                     _state.update { s ->
                         when (val d = s.dialog) {
                             is ShipmentDialog.NewShipment -> {
-                                val first = list.firstOrNull { it.id > 0 }
                                 s.copy(
                                     dialog = d.copy(
                                         consignees = list,
                                         isLoadingConsignees = false,
                                         consigneesLoadError = null,
-                                        selectedConsigneeId = first?.id
+                                        selectedConsigneeId = null
                                     )
                                 )
                             }
@@ -480,6 +572,18 @@ class ShipmentViewModel(
                             )
                             else -> s
                         }
+                    }
+                }
+            supportRepository.execute(token, SupportEndpoint.COUNTRY_CODES)
+                .onSuccess { root ->
+                    val names = root.get("data")?.takeIf { it.isJsonArray }?.asJsonArray
+                        ?.mapNotNull { row ->
+                            row.takeIf { it.isJsonObject }?.asJsonObject
+                                ?.get("country_list_name")?.takeUnless { it == null || it.isJsonNull }?.asString
+                        }?.sorted().orEmpty()
+                    _state.update { state ->
+                        val dialog = state.dialog as? ShipmentDialog.NewShipment ?: return@update state
+                        state.copy(dialog = dialog.copy(countries = names))
                     }
                 }
         }
@@ -555,10 +659,44 @@ class ShipmentViewModel(
         }
     }
 
+    fun updateNewShipmentCountryCode(value: String) {
+        _state.update { state ->
+            val dialog = state.dialog as? ShipmentDialog.NewShipment ?: return@update state
+            state.copy(dialog = dialog.copy(draftCountryCode = value.trim().take(100)))
+        }
+    }
+
+    fun updateNewShipmentSsccCode(value: String) {
+        _state.update { state ->
+            val dialog = state.dialog as? ShipmentDialog.NewShipment ?: return@update state
+            state.copy(dialog = dialog.copy(draftSsccCode = value.trim().take(40)))
+        }
+    }
+
+    fun importNewShipmentRows(bytes: ByteArray, fileName: String?) {
+        val dialog = _state.value.dialog as? ShipmentDialog.NewShipment ?: return
+        val profile = dialog.consignees.firstOrNull { it.id == dialog.selectedConsigneeId }
+            ?.let { OperationProfile.fromViewId(it.viewId) } ?: return
+        runCatching { ImportRowsParser.parseDocument(profile, fileName.orEmpty(), bytes) }.onSuccess { rows ->
+            _state.update { state ->
+                val current = state.dialog as? ShipmentDialog.NewShipment ?: return@update state
+                state.copy(dialog = current.copy(importedRowsText = rows.toString(), importedRowCount = rows.size()))
+            }
+        }.onFailure { error ->
+            _state.update { it.copy(shipmentError = error.message ?: "product_file_failed") }
+        }
+    }
+
     fun updateNewShipmentSelectedConsigneeId(id: Int) {
         _state.update { s ->
             when (val d = s.dialog) {
-                is ShipmentDialog.NewShipment -> s.copy(dialog = d.copy(selectedConsigneeId = id))
+                is ShipmentDialog.NewShipment -> s.copy(dialog = d.copy(
+                    selectedConsigneeId = id,
+                    importedRowsText = "",
+                    importedRowCount = 0,
+                    draftCountryCode = "",
+                    draftSsccCode = ""
+                ))
                 else -> s
             }
         }
@@ -681,6 +819,31 @@ class ShipmentViewModel(
             _state.update { it.copy(shipmentError = "validation") }
             return
         }
+        val selectedProfile = d.consignees.firstOrNull { it.id == consigneeIdForApi }
+            ?.let { OperationProfile.fromViewId(it.viewId) } ?: OperationProfile.UNKNOWN
+        if (selectedProfile == OperationProfile.UNKNOWN) {
+            _state.update { it.copy(shipmentError = "profile_unknown") }
+            return
+        }
+        val importedRows = runCatching {
+            if (d.importedRowsText.isBlank()) com.google.gson.JsonArray()
+            else ImportRowsParser.parse(d.importedRowsText)
+        }.getOrElse { error ->
+            _state.update { it.copy(shipmentError = error.message ?: "product_data_invalid") }
+            return
+        }
+        if (selectedProfile.needsCountry && d.draftCountryCode.isBlank()) {
+            _state.update { it.copy(shipmentError = "select_country") }
+            return
+        }
+        if (selectedProfile.needsImport && importedRows.size() == 0) {
+            _state.update { it.copy(shipmentError = "product_rows_required") }
+            return
+        }
+        if (selectedProfile == OperationProfile.HM && d.draftSsccCode.isBlank()) {
+            _state.update { it.copy(shipmentError = "hm_sscc_required") }
+            return
+        }
         val token = userPreferences.getSessionToken()
         val companyId = userPreferences.getSessionCompanyId()
         if (token == null || companyId == null) {
@@ -689,18 +852,31 @@ class ShipmentViewModel(
         }
         viewModelScope.launch {
             _state.update { it.copy(dialog = d.copy(isSubmitting = true), shipmentError = null) }
-            val body = AddConsignmentZaraRequestModel(
-                dataList = ZaraDataList(
-                    consignee = consigneeIdForApi,
-                    consigneeId = consigneeIdForApi,
-                    deliveryDate = date,
-                    itemCount = expected.toString(),
-                    poNumber = name
+            val result = if (selectedProfile == OperationProfile.INDITEX || selectedProfile == OperationProfile.ZARA) {
+                val body = AddConsignmentZaraRequestModel(
+                    dataList = ZaraDataList(
+                        consignee = consigneeIdForApi,
+                        consigneeId = consigneeIdForApi,
+                        deliveryDate = date,
+                        itemCount = expected.toString(),
+                        poNumber = name
+                    )
                 )
-            )
-            consignmentRepository.addConsignmentZaraStore(token, companyId, body)
+                consignmentRepository.addConsignmentZaraStore(token, companyId, body)
+            } else {
+                operationRepository.createConsignment(
+                    token, companyId, selectedProfile,
+                    NewConsignmentInput(
+                        consigneeIdForApi, date, expected, name,
+                        d.draftCountryCode, d.draftSsccCode, importedRows
+                    )
+                )
+            }
+            result
                 .onSuccess {
-                    _state.update { it.copy(dialog = ShipmentDialog.None, successfulCreationRequestId = it.successfulCreationRequestId + 1) }
+                    pendingCreatedShipmentName = name
+                    shipmentIdsBeforeCreation = shipmentStore.keys.toSet()
+                    _state.update { it.copy(dialog = ShipmentDialog.None) }
                     refreshConsignments()
                 }
                 .onFailure { e ->
@@ -718,6 +894,88 @@ class ShipmentViewModel(
         _state.update { it.copy(dialog = ShipmentDialog.DeletePackages(listOf(packageId))) }
     }
 
+    fun showEditPackageDialog(packageId: String) {
+        val sid = _state.value.selectedShipmentId ?: return
+        if (packageStore[sid].orEmpty().none { it.id == packageId }) return
+        _state.update { it.copy(dialog = ShipmentDialog.EditPackage(packageId)) }
+        val token = userPreferences.getSessionToken() ?: return
+        viewModelScope.launch {
+            supportRepository.execute(token, SupportEndpoint.BOX_TYPES).onSuccess { root ->
+                val types = root.get("data")?.takeIf { it.isJsonArray }?.asJsonArray
+                    ?.mapNotNull { row ->
+                        val item = row.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                        val id = item.get("id")?.asInt ?: return@mapNotNull null
+                        id to (item.get("name")?.asString ?: id.toString())
+                    }.orEmpty()
+                _state.update { state ->
+                    val dialog = state.dialog as? ShipmentDialog.EditPackage ?: return@update state
+                    state.copy(dialog = dialog.copy(boxTypes = types))
+                }
+            }
+        }
+    }
+
+    fun updateEditPackageField(field: PackageEditField) {
+        _state.update { state ->
+            val dialog = state.dialog as? ShipmentDialog.EditPackage ?: return@update state
+            state.copy(dialog = dialog.copy(field = field, value = "", secondaryValue = ""))
+        }
+    }
+
+    fun updateEditPackageValue(value: String) {
+        _state.update { state ->
+            val dialog = state.dialog as? ShipmentDialog.EditPackage ?: return@update state
+            state.copy(dialog = dialog.copy(value = value.take(100)))
+        }
+    }
+
+    fun updateEditPackageSecondaryValue(value: String) {
+        _state.update { state ->
+            val dialog = state.dialog as? ShipmentDialog.EditPackage ?: return@update state
+            state.copy(dialog = dialog.copy(secondaryValue = value.take(100)))
+        }
+    }
+
+    fun confirmEditPackage() {
+        val dialog = _state.value.dialog as? ShipmentDialog.EditPackage ?: return
+        if (dialog.isSubmitting || dialog.value.isBlank()) return
+        val sid = _state.value.selectedShipmentId ?: return
+        val summary = shipmentStore[sid] ?: return
+        val pkg = packageStore[sid]?.firstOrNull { it.id == dialog.packageId } ?: return
+        val token = userPreferences.getSessionToken() ?: return
+        val packageId = dialog.packageId.toIntOrNull() ?: return
+        val packageNo = pkg.packageNo.toIntOrNull() ?: return
+        val body = when (dialog.field) {
+            PackageEditField.SHU, PackageEditField.SSCC -> com.google.gson.JsonObject().apply {
+                addProperty("consignmentId", summary.consignmentRemoteId)
+                addProperty("packageId", packageId)
+                addProperty("shuCode", dialog.value.trim())
+            }
+            else -> null
+        }
+        val params = when (dialog.field) {
+            PackageEditField.SIZE -> mapOf("consignmentId" to summary.consignmentRemoteId.toString(), "packageNo" to packageNo.toString(), "size" to dialog.value.trim())
+            PackageEditField.MODEL -> mapOf("consignmentId" to summary.consignmentRemoteId.toString(), "packageNo" to packageNo.toString(), "model" to dialog.value.trim())
+            PackageEditField.COLOR -> mapOf("consignmentId" to summary.consignmentRemoteId.toString(), "packageNo" to packageNo.toString(), "color" to dialog.value.trim())
+            PackageEditField.TYPE -> {
+                if (dialog.secondaryValue.isBlank()) return
+                mapOf("packageId" to packageId.toString(), "box_type_id" to dialog.value.trim(), "load_type" to dialog.secondaryValue.trim())
+            }
+            else -> emptyMap()
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(dialog = dialog.copy(isSubmitting = true)) }
+            supportRepository.execute(token, dialog.field.endpoint, params, body)
+                .onSuccess {
+                    _state.update { it.copy(dialog = ShipmentDialog.None) }
+                    loadPackages(sid)
+                }
+                .onFailure { error ->
+                    _state.update { it.copy(dialog = dialog, shipmentError = error.message ?: "package_edit_failed") }
+                }
+        }
+    }
+
     fun showDeleteSelectedPackagesDialog() {
         val ids = _state.value.selectedPackageIds.toList()
         if (ids.isEmpty()) return
@@ -733,6 +991,12 @@ class ShipmentViewModel(
         val d = _state.value.dialog as? ShipmentDialog.DeletePackages ?: return
         if (d.packageIds.isEmpty()) return
         val sid = _state.value.selectedShipmentId ?: return
+        if (!uncertainEpcsByShipment[sid].isNullOrEmpty()) {
+            _state.update { it.copy(shipmentError = "send_uncertain") }
+            loadPackages(sid)
+            return
+        }
+        if (!requireSupportedPackageProfile(sid)) return
         val remoteId = shipmentStore[sid]?.consignmentRemoteId ?: return
         if (remoteId <= 0) {
             _state.update { it.copy(shipmentError = "package_missing_ids") }
@@ -752,7 +1016,12 @@ class ShipmentViewModel(
                     entries = d.packageIds.map { DeletePackageData(id = it) }
                 )
             )
-            packagesRepository.deletePackages(token, companyId, body)
+            val result = if (shipmentStore[sid]?.profile == OperationProfile.DECATHLON) {
+                operationRepository.deleteDcPackages(token, companyId, remoteId, d.packageIds)
+            } else {
+                packagesRepository.deletePackages(token, companyId, body)
+            }
+            result
                 .onSuccess {
                     val removed = d.packageIds.toSet()
                     val nextList = packageStore[sid].orEmpty()
@@ -797,6 +1066,7 @@ class ShipmentViewModel(
         val d = _state.value.dialog as? ShipmentDialog.MergePackages ?: return
         if (d.packageIds.size < 2) return
         val sid = _state.value.selectedShipmentId ?: return
+        if (!requireSupportedPackageProfile(sid)) return
         val list = packageStore[sid] ?: return
         val remoteId = shipmentStore[sid]?.consignmentRemoteId ?: return
         if (remoteId <= 0) {
@@ -849,6 +1119,16 @@ class ShipmentViewModel(
         }
         if (BridgePlusConnectionController.state.value !is DeviceConnectionState.Connected) return
         val sid = _state.value.selectedShipmentId ?: return
+        if (!uncertainEpcsByShipment[sid].isNullOrEmpty()) {
+            _state.update { it.copy(shipmentError = "send_uncertain") }
+            loadPackages(sid)
+            return
+        }
+        if (!requireSupportedPackageProfile(sid)) return
+        if (shipmentStore[sid]?.profile == OperationProfile.DECATHLON && _state.value.currentEan !in knownEanCodes) {
+            _state.update { it.copy(shipmentError = "ean_select_from_list") }
+            return
+        }
         shipmentStore[sid] ?: return
         val ws = readerSettings()
         if (ws.barcodeEnabled) {
@@ -869,18 +1149,7 @@ class ShipmentViewModel(
             Log.d(TAG_QR, "scan result: <empty or cancelled>")
             return
         }
-        Log.d(
-            TAG_QR,
-            "length=${raw.length} codePoints=${raw.codePointCount(0, raw.length)}"
-        )
-        val maxChunk = 3500
-        if (raw.length <= maxChunk) {
-            Log.d(TAG_QR, "raw=$raw")
-        } else {
-            raw.chunked(maxChunk).forEachIndexed { index, chunk ->
-                Log.d(TAG_QR, "raw[$index]=${chunk}")
-            }
-        }
+        Log.d(TAG_QR, "QR received; length=${raw.length}")
         _state.update { it.copy(pendingQrRaw = raw, shipmentError = null) }
     }
 
@@ -904,6 +1173,7 @@ class ShipmentViewModel(
         if (_state.value.isScanning && !_state.value.isFindPackageLookupActive) return
         if (BridgePlusConnectionController.state.value !is DeviceConnectionState.Connected) return
         val sid = _state.value.selectedShipmentId ?: return
+        if (!requireSupportedPackageProfile(sid)) return
         shipmentStore[sid] ?: return
 
         val ws = readerSettings()
@@ -912,6 +1182,7 @@ class ShipmentViewModel(
         packetIdleJob?.cancel()
         packetIdleJob = null
         synchronized(windowBuffer) { windowBuffer.clear() }
+        synchronized(windowBuffer) { alarmBuffer.clear() }
 
         rebuildCommittedEpcKeys(sid)
 
@@ -959,9 +1230,14 @@ class ShipmentViewModel(
                 windowBuffer.clear()
                 b
             }
+            val alarms = synchronized(windowBuffer) {
+                val values = alarmBuffer.toList()
+                alarmBuffer.clear()
+                values
+            }
             _state.update { it.copy(currentBatchEpcCount = 0) }
 
-            if (batch.isEmpty()) return@withLock
+            if (batch.isEmpty() && alarms.isEmpty()) return@withLock
 
             val distinct = batch.map { normalizeEpcKey(it) }.filter { it.isNotBlank() }.distinct()
             val blocked = synchronized(epcRegistryLock) {
@@ -971,7 +1247,8 @@ class ShipmentViewModel(
                 }
             }
             val newOnly = distinct.filter { it !in blocked }
-            if (newOnly.isEmpty()) return@withLock
+            val newAlarms = alarms.map(::normalizeEpcKey).distinct().filter { it !in blocked }
+            if (newOnly.isEmpty() && newAlarms.isEmpty()) return@withLock
 
             val token = userPreferences.getSessionToken()
             val companyId = userPreferences.getSessionCompanyId()
@@ -984,45 +1261,80 @@ class ShipmentViewModel(
                 _state.update { it.copy(shipmentError = "package_missing_ids") }
                 return@withLock
             }
+            if (summary.profile == OperationProfile.UNKNOWN) {
+                synchronized(windowBuffer) { windowBuffer.addAll(newOnly); alarmBuffer.addAll(newAlarms) }
+                _state.update {
+                    it.copy(
+                        currentBatchEpcCount = windowBuffer.size + alarmBuffer.size,
+                        shipmentError = "profile_unknown_reads_saved"
+                    )
+                }
+                return@withLock
+            }
+            if (summary.profile == OperationProfile.DECATHLON && _state.value.currentEan.isBlank()) {
+                synchronized(windowBuffer) { windowBuffer.addAll(newOnly); alarmBuffer.addAll(newAlarms) }
+                _state.update { it.copy(currentBatchEpcCount = windowBuffer.size + alarmBuffer.size, shipmentError = "decathlon_ean_required") }
+                return@withLock
+            }
 
             _state.update { it.copy(isSubmittingBatch = true) }
             try {
                 val nextPackageNo = nextPackageNumberForShipment(currentSid)
-                val body = PackageZaraRequestModel(
-                    dataList = PackageZaraDataList(
-                        box_type_id = 1,
+                val deviceId = userPreferences.getSelectedDeviceId()
+                if (deviceId == null) {
+                    synchronized(windowBuffer) { windowBuffer.addAll(newOnly); alarmBuffer.addAll(newAlarms) }
+                    _state.update { it.copy(currentBatchEpcCount = windowBuffer.size + alarmBuffer.size, shipmentError = "device_required") }
+                    return@withLock
+                }
+                val result = if (summary.profile == OperationProfile.INDITEX) {
+                    val body = ZaraPackageAdapter.buildRequest(
                         consignmentId = summary.consignmentRemoteId,
-                        device_id = companyId,
-                        load_type = "RFID",
-                        // Sunucu boş stringi "gönderilmedi" sayıyor (empty()).
-                        model = "-",
                         orderId = summary.orderRemoteId,
-                        packageId = nextPackageNo,
-                        size = "-",
-                        dataList = newOnly.map { PackageEpcData(epc = it) },
+                        deviceId = deviceId,
+                        packageNo = nextPackageNo,
+                        epcs = newOnly,
                         barcode = sessionBarcodeForPackages,
-                        weight = "0"
+                        extraAlarmEpcs = newAlarms
                     )
-                )
-                packagesRepository.addPackageZaraStore(token, companyId, body)
-                    .onSuccess { outcome ->
-                        synchronized(epcRegistryLock) {
-                            committedEpcKeysByShipment.getOrPut(currentSid) { mutableSetOf() }.addAll(newOnly)
-                        }
-                        loadPackages(currentSid)
-                        interruptEpcScanForBarcodeCycleIfNeeded()
+                    packagesRepository.addPackageZaraStore(token, companyId, body).map { outcome ->
                         when (outcome) {
-                            AddPackageZaraResult.Ok -> {}
-                            is AddPackageZaraResult.OkWithServerMessage -> {
-                                _state.update { it.copy(addPackageWarningMessage = outcome.message) }
-                            }
+                            AddPackageZaraResult.Ok -> null
+                            is AddPackageZaraResult.OkWithServerMessage -> outcome.message
                         }
                     }
+                } else {
+                    operationRepository.createPackage(
+                        token, companyId, summary.profile,
+                        NewPackageInput(
+                            summary.consignmentRemoteId, summary.orderRemoteId, deviceId,
+                            nextPackageNo, newOnly, sessionBarcodeForPackages,
+                            eanByEpc = if (summary.profile == OperationProfile.DECATHLON) {
+                                newOnly.associateWith { _state.value.currentEan }
+                            } else emptyMap()
+                        )
+                    )
+                }
+                result
+                    .onSuccess { outcome ->
+                        synchronized(epcRegistryLock) {
+                            committedEpcKeysByShipment.getOrPut(currentSid) { mutableSetOf() }.addAll(newOnly + newAlarms)
+                        }
+                        // Sunucu format uyarısı verdiğinde operatör görmeden yeni koli üretme.
+                        if (outcome != null) stopScanningInternal(sendStopCommand = true)
+                        loadPackages(currentSid)
+                        interruptEpcScanForBarcodeCycleIfNeeded()
+                        outcome?.let { message -> _state.update { it.copy(addPackageWarningMessage = message) } }
+                    }
                     .onFailure { e ->
+                        uncertainEpcsByShipment.getOrPut(currentSid) { mutableSetOf() }.addAll(newOnly + newAlarms)
+                        userPreferences.saveUncertainReads(currentSid, uncertainEpcsByShipment[currentSid].orEmpty())
+                        stopScanningInternal(sendStopCommand = true)
+                        loadPackages(currentSid)
                         _state.update {
                             it.copy(
-                                addPackageWarningMessage = e.message?.takeIf { m -> m.isNotBlank() }
-                                    ?: "Add package failed"
+                                uncertainEpcCount = uncertainEpcsByShipment[currentSid]?.size ?: 0,
+                                addPackageWarningMessage = "send_uncertain_detail|" +
+                                    (e.message?.takeIf { m -> m.isNotBlank() } ?: "api_error")
                             )
                         }
                     }
@@ -1032,10 +1344,19 @@ class ShipmentViewModel(
         }
     }
 
+    private fun requireSupportedPackageProfile(sid: String): Boolean {
+        if (shipmentStore[sid]?.profile != OperationProfile.UNKNOWN) return true
+        _state.update {
+            it.copy(shipmentError = "package_unsupported")
+        }
+        return false
+    }
+
     private fun stopScanningInternal(sendStopCommand: Boolean) {
         packetIdleJob?.cancel()
         packetIdleJob = null
         synchronized(windowBuffer) { windowBuffer.clear() }
+        synchronized(windowBuffer) { alarmBuffer.clear() }
         if (sendStopCommand) {
             BridgePlusConnectionController.stopScan()
         }
@@ -1055,14 +1376,18 @@ class ShipmentViewModel(
     class Factory(
         private val userPreferences: UserPreferences,
         private val consignmentRepository: ConsignmentRepository,
-        private val packagesRepository: PackagesRepository
+        private val packagesRepository: PackagesRepository,
+        private val operationRepository: OperationRepository,
+        private val supportRepository: SupportRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return ShipmentViewModel(
                 userPreferences,
                 consignmentRepository,
-                packagesRepository
+                packagesRepository,
+                operationRepository,
+                supportRepository
             ) as T
         }
     }

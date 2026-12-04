@@ -1,6 +1,8 @@
 package com.takipsanplus.rfidtablet.data.local
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 
 class UserPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("rfid_prefs", Context.MODE_PRIVATE)
@@ -117,10 +119,35 @@ class UserPreferences(context: Context) {
         return if (id >= 0) id else null
     }
 
+    fun saveSelectedDeviceId(id: Int) {
+        prefs.edit().putInt(KEY_SELECTED_DEVICE_ID, id).apply()
+    }
+
+    fun getSelectedDeviceId(): Int? = prefs.getInt(KEY_SELECTED_DEVICE_ID, -1).takeIf { it > 0 }
+
+    fun getUncertainReads(): Map<String, Set<String>> {
+        val prefix = "${getSessionCompanyId() ?: return emptyMap()}:"
+        val root = runCatching { JSONObject(prefs.getString(KEY_UNCERTAIN_READS, "{}") ?: "{}") }.getOrNull()
+            ?: return emptyMap()
+        return root.keys().asSequence().filter { it.startsWith(prefix) }.associate { key ->
+            val array = root.optJSONArray(key) ?: JSONArray()
+            key.removePrefix(prefix) to (0 until array.length()).mapNotNull { index -> array.optString(index).takeIf(String::isNotBlank) }.toSet()
+        }
+    }
+
+    fun saveUncertainReads(shipmentKey: String, epcs: Set<String>) {
+        val key = "${getSessionCompanyId() ?: return}:$shipmentKey"
+        val root = runCatching { JSONObject(prefs.getString(KEY_UNCERTAIN_READS, "{}") ?: "{}") }.getOrElse { JSONObject() }
+        if (epcs.isEmpty()) root.remove(key)
+        else root.put(key, JSONArray().also { array -> epcs.forEach(array::put) })
+        prefs.edit().putString(KEY_UNCERTAIN_READS, root.toString()).apply()
+    }
+
     fun clearSession() {
         prefs.edit()
             .remove(KEY_SESSION_TOKEN)
             .remove(KEY_SESSION_COMPANY_ID)
+            .remove(KEY_SELECTED_DEVICE_ID)
             .apply()
     }
 
@@ -149,5 +176,7 @@ class UserPreferences(context: Context) {
 
         const val KEY_SESSION_TOKEN = "session_token"
         const val KEY_SESSION_COMPANY_ID = "session_company_id"
+        const val KEY_SELECTED_DEVICE_ID = "selected_device_id"
+        const val KEY_UNCERTAIN_READS = "uncertain_reads"
     }
 }

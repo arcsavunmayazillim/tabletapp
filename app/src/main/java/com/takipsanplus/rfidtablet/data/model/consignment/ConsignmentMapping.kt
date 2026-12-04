@@ -1,6 +1,7 @@
 package com.takipsanplus.rfidtablet.data.model.consignment
 
 import com.takipsanplus.rfidtablet.data.model.ShipmentSummaryUi
+import com.takipsanplus.rfidtablet.domain.operation.OperationProfile
 
 fun ConsignmentData.consignmentKey(): String {
     if (recordId > 0) return recordId.toString()
@@ -27,6 +28,8 @@ fun ConsignmentData.toShipmentSummaryUi(packageCountLocal: Int): ShipmentSummary
         createdAtLabel = date,
         packageCount = packageCountLocal,
         expectedItemCount = itemCount,
-        poNumber = o?.poNo.orEmpty()
+        poNumber = o?.poNo.orEmpty(),
+        consigneeId = consigneeId.takeIf { it > 0 } ?: consignee?.id ?: 0,
+        profile = OperationProfile.fromViewId(consignee?.viewid ?: 0)
     )
 }

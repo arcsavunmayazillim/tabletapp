@@ -35,6 +35,7 @@ fun PackageData.toShipmentPackageUi(shipmentKey: String): ShipmentPackageUi {
         extraAlarmCount = extraAlarmList?.size ?: 0,
         inditexQrFlag = inditexQrFlag == true,
         epcs = epcList,
+        securityEpcs = extraAlarmList.orEmpty().mapNotNull { it.epc },
         extraFields = extra
     )
 }

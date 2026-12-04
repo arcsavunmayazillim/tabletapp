@@ -1,5 +1,7 @@
 package com.takipsanplus.rfidtablet.data.model
 
+import com.takipsanplus.rfidtablet.domain.operation.OperationProfile
+
 /**
  * UI models for Shipment / dispatch. Extend with API DTO mapping when endpoints are ready.
  * [ShipmentPackage.extraFields] holds additional API fields without schema churn in UI.
@@ -18,7 +20,9 @@ data class ShipmentSummaryUi(
     /** Beklenen ürün adedi (API: item_count) */
     val expectedItemCount: Int = 0,
     /** PO / sipariş no (API: order.po_no) */
-    val poNumber: String = ""
+    val poNumber: String = "",
+    val consigneeId: Int = 0,
+    val profile: OperationProfile = OperationProfile.UNKNOWN
 )
 
 data class ShipmentPackageUi(
@@ -39,6 +43,7 @@ data class ShipmentPackageUi(
     /** `true`: hatalı ürün (Inditex QR bayrağı); paket satırı vurgulanır. */
     val inditexQrFlag: Boolean = false,
     val epcs: List<String>,
+    val securityEpcs: List<String> = emptyList(),
     /** Future API fields (key-value) shown in detail / expandable */
     val extraFields: Map<String, String> = emptyMap()
 )

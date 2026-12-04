@@ -48,7 +48,10 @@ import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelectAll
@@ -80,6 +83,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -120,6 +125,8 @@ import com.takipsanplus.rfidtablet.data.network.DeviceConnectionState
 import com.takipsanplus.rfidtablet.data.model.consignment.SizeQuantity
 import com.takipsanplus.rfidtablet.data.model.ShipmentPackageUi
 import com.takipsanplus.rfidtablet.data.model.ShipmentSummaryUi
+import com.takipsanplus.rfidtablet.domain.operation.OperationProfile
+import com.takipsanplus.rfidtablet.domain.operation.PackageEditField
 import com.takipsanplus.rfidtablet.data.model.packages.FindPackageData
 import com.takipsanplus.rfidtablet.presentation.common.AppLanguage
 import com.takipsanplus.rfidtablet.presentation.common.PremiumScreenBackdrop
@@ -158,10 +165,16 @@ fun ShipmentScreen(
     onNewShipment: () -> Unit,
     onShowCloseConsignment: () -> Unit,
     onShowDeletePackage: (String) -> Unit,
+    onShowEditPackage: (String) -> Unit,
+    onUpdateEditPackageField: (PackageEditField) -> Unit,
+    onUpdateEditPackageValue: (String) -> Unit,
+    onUpdateEditPackageSecondaryValue: (String) -> Unit,
+    onConfirmEditPackage: () -> Unit,
     onShowDeleteSelected: () -> Unit,
     onSelectAllVisiblePackages: (List<String>) -> Unit,
     onShowMerge: () -> Unit,
     onToggleScan: () -> Unit,
+    onUpdateCurrentEan: (String) -> Unit,
     onDismissShipmentError: () -> Unit,
     onDismissDialog: () -> Unit,
     onRetryConsignments: () -> Unit,
@@ -169,6 +182,9 @@ fun ShipmentScreen(
     onUpdateNewShipmentDraftName: (String) -> Unit,
     onUpdateNewShipmentDraftExpectedCount: (String) -> Unit,
     onUpdateNewShipmentDraftDeliveryDate: (String) -> Unit,
+    onUpdateNewShipmentCountryCode: (String) -> Unit,
+    onUpdateNewShipmentSsccCode: (String) -> Unit,
+    onImportNewShipmentRows: (ByteArray, String?) -> Unit,
     onUpdateNewShipmentSelectedConsigneeId: (Int) -> Unit,
     onConfirmNew: () -> Unit,
     onConfirmDelete: () -> Unit,
@@ -272,6 +288,7 @@ fun ShipmentScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
+                .padding(top = 18.dp)
         ) {
 
         if (isWide) {
@@ -315,7 +332,11 @@ fun ShipmentScreen(
                 )
                 ShipmentDetailPane(
                     language = language,
+                    isDeviceConnected = isBluetoothConnected,
                     selected = selected,
+                    uncertainCount = uiState.uncertainEpcCount,
+                    currentEan = uiState.currentEan,
+                    onUpdateCurrentEan = onUpdateCurrentEan,
                     packages = uiState.packages,
                     expandedIds = uiState.expandedPackageIds,
                     selectedIds = uiState.selectedPackageIds,
@@ -324,6 +345,7 @@ fun ShipmentScreen(
                     onTogglePackageSelect = onTogglePackageSelect,
                     onClearSelection = onClearSelection,
                     onShowDeletePackage = onShowDeletePackage,
+                    onShowEditPackage = onShowEditPackage,
                     onShowDeleteSelected = onShowDeleteSelected,
                     onSelectAllVisiblePackages = onSelectAllVisiblePackages,
                     visiblePackageIds = uiState.packages.map { it.id },
@@ -378,7 +400,11 @@ fun ShipmentScreen(
                 ) {
                     ShipmentDetailPane(
                         language = language,
+                        isDeviceConnected = isBluetoothConnected,
                         selected = selected,
+                        uncertainCount = uiState.uncertainEpcCount,
+                        currentEan = uiState.currentEan,
+                        onUpdateCurrentEan = onUpdateCurrentEan,
                         packages = uiState.packages,
                         expandedIds = uiState.expandedPackageIds,
                         selectedIds = uiState.selectedPackageIds,
@@ -387,6 +413,7 @@ fun ShipmentScreen(
                         onTogglePackageSelect = onTogglePackageSelect,
                         onClearSelection = onClearSelection,
                         onShowDeletePackage = onShowDeletePackage,
+                        onShowEditPackage = onShowEditPackage,
                         onShowDeleteSelected = onShowDeleteSelected,
                         onSelectAllVisiblePackages = onSelectAllVisiblePackages,
                         visiblePackageIds = uiState.packages.map { it.id },
@@ -512,9 +539,16 @@ fun ShipmentScreen(
             onNewShipmentDraftName = onUpdateNewShipmentDraftName,
             onNewShipmentDraftExpectedCount = onUpdateNewShipmentDraftExpectedCount,
             onNewShipmentDraftDeliveryDate = onUpdateNewShipmentDraftDeliveryDate,
+            onNewShipmentCountryCode = onUpdateNewShipmentCountryCode,
+            onNewShipmentSsccCode = onUpdateNewShipmentSsccCode,
+            onImportNewShipmentRows = onImportNewShipmentRows,
             onNewShipmentSelectedConsigneeId = onUpdateNewShipmentSelectedConsigneeId,
             onConfirmNew = onConfirmNew,
             onConfirmDelete = onConfirmDelete,
+            onUpdateEditPackageField = onUpdateEditPackageField,
+            onUpdateEditPackageValue = onUpdateEditPackageValue,
+            onUpdateEditPackageSecondaryValue = onUpdateEditPackageSecondaryValue,
+            onConfirmEditPackage = onConfirmEditPackage,
             onConfirmMerge = onConfirmMerge,
             onConfirmCloseConsignment = onConfirmCloseConsignment,
             onEditShipmentDraftName = onUpdateEditShipmentDraftName,
@@ -1003,14 +1037,14 @@ private fun ShipmentListCard(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val border = if (selected) PrimaryBlue.copy(alpha = 0.55f) else CardLine
-    val bg = if (selected) PrimaryBlue.copy(alpha = 0.06f) else Color.White
+    val border = if (selected) PrimaryBlue else CardLine
+    val bg = if (selected) PrimaryBlue.copy(alpha = 0.12f) else Color.White
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(14.dp))
+            .border(if (selected) 2.dp else 1.dp, border, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1039,13 +1073,25 @@ private fun ShipmentListCard(
                 color = ExecutiveMuted
             )
         }
+        if (selected) {
+            Icon(
+                Icons.Filled.Check,
+                contentDescription = localizedString(R.string.shipment_selected_cd, language),
+                tint = PrimaryBlue,
+                modifier = Modifier.size(24.dp)
+            )
+        }
     }
 }
 
 @Composable
 private fun ShipmentDetailPane(
     language: AppLanguage,
+    isDeviceConnected: Boolean,
     selected: ShipmentSummaryUi?,
+    uncertainCount: Int,
+    currentEan: String,
+    onUpdateCurrentEan: (String) -> Unit,
     packages: List<ShipmentPackageUi>,
     expandedIds: Set<String>,
     selectedIds: Set<String>,
@@ -1054,6 +1100,7 @@ private fun ShipmentDetailPane(
     onTogglePackageSelect: (String) -> Unit,
     onClearSelection: () -> Unit,
     onShowDeletePackage: (String) -> Unit,
+    onShowEditPackage: (String) -> Unit,
     onShowDeleteSelected: () -> Unit,
     onSelectAllVisiblePackages: (List<String>) -> Unit,
     visiblePackageIds: List<String>,
@@ -1077,11 +1124,18 @@ private fun ShipmentDetailPane(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = localizedString(R.string.shipment_select_hint, language),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = ExecutiveMuted
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Filled.LocalShipping, contentDescription = null,
+                        tint = PrimaryBlue.copy(alpha = 0.65f), modifier = Modifier.size(56.dp))
+                    Spacer(Modifier.height(16.dp))
+                    Text(localizedString(R.string.shipment_select_hint, language),
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                        color = ExecutiveInk, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(6.dp))
+                    Text(localizedString(R.string.shipment_select_help, language),
+                        style = MaterialTheme.typography.bodyMedium, color = ExecutiveMuted,
+                        textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 320.dp))
+                }
             }
             return
         }
@@ -1118,6 +1172,18 @@ private fun ShipmentDetailPane(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    text = operationProfileLabel(selected.profile, language),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ExecutiveMuted
+                )
+                if (uncertainCount > 0) {
+                    Text(
+                        text = localizedString(R.string.shipment_uncertain_tags, language, uncertainCount),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFDC2626)
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(8.dp))
             Image(
@@ -1126,6 +1192,15 @@ private fun ShipmentDetailPane(
                 modifier = Modifier
                     .height(40.dp)
                     .widthIn(max = 140.dp)
+            )
+        }
+        if (selected.profile == OperationProfile.DECATHLON) {
+            OutlinedTextField(
+                value = currentEan,
+                onValueChange = onUpdateCurrentEan,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(localizedString(R.string.shipment_active_ean, language)) },
+                singleLine = true
             )
         }
 
@@ -1212,13 +1287,13 @@ private fun ShipmentDetailPane(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            Image(
+            if (packages.isNotEmpty()) Image(
                 painter = painterResource(R.drawable.takipsan_logo_w),
                 contentDescription = null,
                 modifier = Modifier
                     .matchParentSize()
                     .padding(horizontal = 20.dp, vertical = 12.dp)
-                    .alpha(0.55f),
+                    .alpha(0.08f),
                 contentScale = ContentScale.Fit,
                 alignment = Alignment.Center
             )
@@ -1226,14 +1301,17 @@ private fun ShipmentDetailPane(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = 24.dp),
-                    contentAlignment = Alignment.TopCenter
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = localizedString(R.string.shipment_no_packages, language),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ExecutiveMuted
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Filled.Inventory2, contentDescription = null,
+                            tint = PrimaryBlue.copy(alpha = 0.65f), modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text(localizedString(if (isDeviceConnected) R.string.shipment_no_packages else R.string.shipment_connect_reader_help, language),
+                            style = MaterialTheme.typography.titleMedium, color = ExecutiveInk,
+                            textAlign = TextAlign.Center)
+                    }
                 }
             } else {
                 LazyColumn(
@@ -1249,7 +1327,8 @@ private fun ShipmentDetailPane(
                             selected = selectedIds.contains(pkg.id),
                             onToggleExpand = { onToggleExpand(pkg.id) },
                             onToggleSelect = { onTogglePackageSelect(pkg.id) },
-                            onDelete = { onShowDeletePackage(pkg.id) }
+                            onDelete = { onShowDeletePackage(pkg.id) },
+                            onEdit = { onShowEditPackage(pkg.id) }
                         )
                     }
                 }
@@ -1575,7 +1654,8 @@ private fun PackageRowCompact(
     selected: Boolean,
     onToggleExpand: () -> Unit,
     onToggleSelect: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onEdit: () -> Unit
 ) {
     val rowBg = when {
         pkg.inditexQrFlag -> PackageInditexQrErrorBg
@@ -1653,6 +1733,9 @@ private fun PackageRowCompact(
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = Color(0xFFDC2626))
+            }
+            IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.Edit, contentDescription = null, tint = PrimaryBlue)
             }
         }
         AnimatedVisibility(
@@ -1751,6 +1834,8 @@ private fun ShipmentQrConfirmDialog(
     }
     AlertDialog(
         onDismissRequest = onDismissRescan,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = Color.White,
         title = { Text(localizedString(R.string.shipment_qr_confirm_title, language)) },
         text = {
             Column(
@@ -2109,6 +2194,8 @@ private fun ShipmentFindPackageDialog(
         is FindPackageDialogState.Found -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
+                shape = RoundedCornerShape(24.dp),
+                containerColor = Color.White,
                 title = {
                     Text(localizedString(R.string.shipment_find_package_dialog_title, language))
                 },
@@ -2131,6 +2218,9 @@ private fun ShipmentFindPackageDialog(
         is FindPackageDialogState.Error -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
+                shape = RoundedCornerShape(24.dp),
+                containerColor = Color.White,
+                icon = { Icon(Icons.Outlined.Warning, contentDescription = null, tint = Color(0xFFB42318)) },
                 title = {
                     Text(localizedString(R.string.shipment_find_package_error_title, language))
                 },
@@ -2207,17 +2297,55 @@ private fun FindPackageDetailTable(language: AppLanguage, data: FindPackageData)
 }
 
 @Composable
+private fun shipmentMessageText(value: String, language: AppLanguage): String {
+    val key = value.substringBefore('|')
+    val detail = value.substringAfter('|', "")
+    val resource = when (key) {
+        "validation" -> R.string.shipment_error_new_validation
+        "session" -> R.string.shipment_error_session
+        "local_edit_error" -> R.string.shipment_error_local_edit
+        "device_disconnected" -> R.string.shipment_error_device_disconnected
+        "ean_list_failed" -> R.string.shipment_error_ean_list_failed
+        "product_file_failed" -> R.string.shipment_error_product_file_failed
+        "profile_unknown" -> R.string.shipment_error_profile_unknown
+        "product_data_invalid" -> R.string.shipment_error_product_data_invalid
+        "select_country" -> R.string.shipment_error_select_country
+        "product_rows_required" -> R.string.shipment_error_product_rows_required
+        "hm_sscc_required" -> R.string.shipment_error_hm_sscc_required
+        "package_edit_failed" -> R.string.shipment_error_package_edit_failed
+        "send_uncertain" -> R.string.shipment_error_send_uncertain
+        "ean_select_from_list" -> R.string.shipment_error_ean_select_from_list
+        "profile_unknown_reads_saved" -> R.string.shipment_error_profile_unknown_reads_saved
+        "decathlon_ean_required" -> R.string.shipment_error_decathlon_ean_required
+        "device_required" -> R.string.shipment_error_device_required
+        "package_unsupported" -> R.string.shipment_error_package_unsupported
+        "package_missing_ids" -> R.string.shipment_error_package_missing_ids
+        "api_error" -> R.string.shipment_error_api
+        "consignees_failed" -> R.string.shipment_error_consignees_failed
+        else -> null
+    }
+    if (key == "scan_start_failed") return localizedString(R.string.shipment_error_scan_start_failed, language, detail)
+    if (key == "send_uncertain_detail") {
+        val readableDetail = if (detail == "api_error") localizedString(R.string.shipment_error_api, language) else detail
+        return localizedString(R.string.shipment_error_send_uncertain_detail, language, readableDetail)
+    }
+    return resource?.let { localizedString(it, language) } ?: value
+}
+
+@Composable
 private fun ShipmentAddPackageWarningDialog(
     language: AppLanguage,
     message: String?,
     onDismiss: () -> Unit
 ) {
-    val text = message?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    val text = message?.trim()?.takeIf { it.isNotEmpty() }?.let { shipmentMessageText(it, language) } ?: return
     val warnBorder = Color(0xFFFED7AA)
     val warnBg = Color(0xFFFFF7ED)
     val warnIcon = Color(0xFFEA580C)
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = Color.White,
         icon = {
             Icon(
                 Icons.Outlined.Warning,
@@ -2250,7 +2378,7 @@ private fun ShipmentAddPackageWarningDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(containerColor = warnIcon)) {
                 Text(localizedString(R.string.shipment_error_dismiss, language))
             }
         }
@@ -2264,18 +2392,24 @@ private fun ShipmentApiMessageDialog(
     onDismiss: () -> Unit
 ) {
     val err = messageKey ?: return
-    val errText = when (err) {
-        "validation" -> localizedString(R.string.shipment_error_new_validation, language)
-        "session" -> localizedString(R.string.shipment_error_session, language)
-        "local_edit_error" -> localizedString(R.string.shipment_error_local_edit, language)
-        else -> err
-    }
+    val errText = shipmentMessageText(err, language)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(localizedString(R.string.shipment_message_dialog_title, language)) },
-        text = { Text(errText) },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = Color.White,
+        icon = {
+            Box(Modifier.size(52.dp).clip(CircleShape).background(Color(0xFFFFE9E7)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Warning, contentDescription = null, tint = Color(0xFFB42318))
+            }
+        },
+        title = { Text(localizedString(R.string.shipment_message_dialog_title, language), fontWeight = FontWeight.Bold, color = ExecutiveInk) },
+        text = {
+            Surface(shape = RoundedCornerShape(14.dp), color = Color(0xFFFFF4F2), border = BorderStroke(1.dp, Color(0xFFFBC8C3))) {
+                Text(errText, color = ExecutiveInk, modifier = Modifier.padding(16.dp))
+            }
+        },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB42318))) {
                 Text(localizedString(R.string.shipment_error_dismiss, language))
             }
         }
@@ -2291,9 +2425,16 @@ private fun ShipmentDialogs(
     onNewShipmentDraftName: (String) -> Unit,
     onNewShipmentDraftExpectedCount: (String) -> Unit,
     onNewShipmentDraftDeliveryDate: (String) -> Unit,
+    onNewShipmentCountryCode: (String) -> Unit,
+    onNewShipmentSsccCode: (String) -> Unit,
+    onImportNewShipmentRows: (ByteArray, String?) -> Unit,
     onNewShipmentSelectedConsigneeId: (Int) -> Unit,
     onConfirmNew: () -> Unit,
     onConfirmDelete: () -> Unit,
+    onUpdateEditPackageField: (PackageEditField) -> Unit,
+    onUpdateEditPackageValue: (String) -> Unit,
+    onUpdateEditPackageSecondaryValue: (String) -> Unit,
+    onConfirmEditPackage: () -> Unit,
     onConfirmMerge: () -> Unit,
     onConfirmCloseConsignment: () -> Unit,
     onEditShipmentDraftName: (String) -> Unit,
@@ -2304,7 +2445,20 @@ private fun ShipmentDialogs(
     when (dialog) {
         ShipmentDialog.None -> {}
         is ShipmentDialog.NewShipment -> {
+            val context = LocalContext.current
+            val importScope = rememberCoroutineScope()
+            val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) importScope.launch {
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            stream.readBytes().take(5_000_001).toByteArray()
+                        } ?: byteArrayOf()
+                    }
+                    onImportNewShipmentRows(bytes, uri.lastPathSegment)
+                }
+            }
             var consigneeMenuExpanded by remember { mutableStateOf(false) }
+            var countryMenuExpanded by remember { mutableStateOf(false) }
             var showDatePicker by remember { mutableStateOf(false) }
             val initialMillis = remember(dialog.draftDeliveryDate) {
                 parseShipmentDateToMillis(dialog.draftDeliveryDate) ?: System.currentTimeMillis()
@@ -2327,9 +2481,18 @@ private fun ShipmentDialogs(
                 title = localizedString(R.string.shipment_dialog_new_title, language),
                 isSubmitting = dialog.isSubmitting,
                 confirmButton = {
+                    val submitProfile = dialog.consignees.firstOrNull { it.id == dialog.selectedConsigneeId }
+                        ?.let { OperationProfile.fromViewId(it.viewId) } ?: OperationProfile.UNKNOWN
                     val canSubmitNew = !dialog.isSubmitting &&
                         !dialog.isLoadingConsignees &&
-                        (dialog.selectedConsigneeId ?: 0) > 0
+                        (dialog.selectedConsigneeId ?: 0) > 0 &&
+                        submitProfile != OperationProfile.UNKNOWN &&
+                        dialog.draftName.isNotBlank() &&
+                        (dialog.draftExpectedCount.toIntOrNull() ?: 0) > 0 &&
+                        dialog.draftDeliveryDate.isNotBlank() &&
+                        (!submitProfile.needsCountry || dialog.draftCountryCode.isNotBlank()) &&
+                        (!submitProfile.needsImport || dialog.importedRowCount > 0) &&
+                        (submitProfile != OperationProfile.HM || dialog.draftSsccCode.isNotBlank())
                     
                     Button(
                         onClick = onConfirmNew,
@@ -2382,14 +2545,14 @@ private fun ShipmentDialogs(
 
                 if (!dialog.consigneesLoadError.isNullOrBlank()) {
                     Text(
-                        text = if (dialog.consigneesLoadError == "session") 
-                            localizedString(R.string.shipment_error_session, language)
-                            else dialog.consigneesLoadError,
+                        text = shipmentMessageText(dialog.consigneesLoadError, language),
                         color = Color(0xFFDC2626),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                ShipmentFormSection("01", localizedString(R.string.shipment_form_profile_section, language))
 
                 ExposedDropdownMenuBox(
                     expanded = consigneeMenuExpanded,
@@ -2410,22 +2573,78 @@ private fun ShipmentDialogs(
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors
                     )
-                    DropdownMenu(
-                        expanded = consigneeMenuExpanded,
-                        onDismissRequest = { consigneeMenuExpanded = false },
-                        modifier = Modifier.background(Color.White).border(1.dp, CardLine, RoundedCornerShape(8.dp))
-                    ) {
-                        dialog.consignees.forEach { c ->
-                            DropdownMenuItem(
-                                text = { Text(c.name.ifBlank { "—" }, style = MaterialTheme.typography.bodyLarge) },
-                                onClick = {
-                                    onNewShipmentSelectedConsigneeId(c.id)
-                                    consigneeMenuExpanded = false
-                                }
-                            )
+                }
+                if (consigneeMenuExpanded) {
+                    ShipmentChoiceDialog(
+                        language = language,
+                        title = localizedString(R.string.shipment_brand_label, language),
+                        options = dialog.consignees.map { it.id.toString() to it.name.ifBlank { "—" } },
+                        selectedKey = dialog.selectedConsigneeId?.toString(),
+                        onDismiss = { consigneeMenuExpanded = false },
+                        onSelect = { key ->
+                            key.toIntOrNull()?.let(onNewShipmentSelectedConsigneeId)
+                            consigneeMenuExpanded = false
                         }
+                    )
+                }
+
+                val selectedProfile = dialog.consignees.firstOrNull { it.id == dialog.selectedConsigneeId }
+                    ?.let { OperationProfile.fromViewId(it.viewId) } ?: OperationProfile.UNKNOWN
+                if (selectedProfile != OperationProfile.INDITEX &&
+                    selectedProfile != OperationProfile.ZARA &&
+                    selectedProfile != OperationProfile.MS_UPC &&
+                    selectedProfile != OperationProfile.MS_UPC_ALT &&
+                    selectedProfile != OperationProfile.UNKNOWN
+                ) {
+                    ExposedDropdownMenuBox(
+                        expanded = countryMenuExpanded,
+                        onExpandedChange = { countryMenuExpanded = it },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = dialog.draftCountryCode,
+                            onValueChange = {},
+                            readOnly = true,
+                            modifier = Modifier.menuAnchor().fillMaxWidth(),
+                            label = { Text(localizedString(R.string.country_select_title, language)) },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = countryMenuExpanded) },
+                            colors = fieldColors
+                        )
+                    }
+                    if (countryMenuExpanded) {
+                        ShipmentChoiceDialog(
+                            language = language,
+                            title = localizedString(R.string.country_select_title, language),
+                            options = dialog.countries.map { it to it },
+                            selectedKey = dialog.draftCountryCode,
+                            onDismiss = { countryMenuExpanded = false },
+                            onSelect = { country ->
+                                onNewShipmentCountryCode(country)
+                                countryMenuExpanded = false
+                            }
+                        )
                     }
                 }
+                if (selectedProfile == OperationProfile.HM) {
+                    OutlinedTextField(
+                        value = dialog.draftSsccCode,
+                        onValueChange = onNewShipmentSsccCode,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(localizedString(R.string.shipment_sscc_label, language)) },
+                        singleLine = true,
+                        colors = fieldColors
+                    )
+                }
+                if (selectedProfile in setOf(OperationProfile.HM, OperationProfile.HB,
+                        OperationProfile.TARGET, OperationProfile.LEVIS, OperationProfile.SCOTCH_SODA)) {
+                    OutlinedButton(onClick = {
+                        importLauncher.launch(arrayOf("text/csv", "text/plain", "application/json", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                    }) {
+                        Text(localizedString(R.string.shipment_import_rows_action, language, dialog.importedRowCount))
+                    }
+                }
+
+                ShipmentFormSection("02", localizedString(R.string.shipment_form_details_section, language))
 
                 OutlinedTextField(
                     value = dialog.draftName,
@@ -2497,6 +2716,9 @@ private fun ShipmentDialogs(
         is ShipmentDialog.DeletePackages -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
+                shape = RoundedCornerShape(24.dp),
+                containerColor = Color.White,
+                icon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = Color(0xFFB42318)) },
                 title = { Text(localizedString(R.string.shipment_dialog_delete_title, language)) },
                 text = {
                     Text(
@@ -2508,8 +2730,8 @@ private fun ShipmentDialogs(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = onConfirmDelete) {
-                        Text(localizedString(R.string.shipment_confirm, language))
+                    Button(onClick = onConfirmDelete, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB42318))) {
+                        Text(localizedString(R.string.delete_action, language))
                     }
                 },
                 dismissButton = {
@@ -2522,6 +2744,9 @@ private fun ShipmentDialogs(
         is ShipmentDialog.MergePackages -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
+                shape = RoundedCornerShape(24.dp),
+                containerColor = Color.White,
+                icon = { Icon(Icons.Filled.Link, contentDescription = null, tint = PrimaryBlue) },
                 title = { Text(localizedString(R.string.shipment_dialog_merge_title, language)) },
                 text = {
                     Text(
@@ -2533,8 +2758,8 @@ private fun ShipmentDialogs(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = onConfirmMerge) {
-                        Text(localizedString(R.string.shipment_confirm, language))
+                    Button(onClick = onConfirmMerge, colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)) {
+                        Text(localizedString(R.string.merge_action, language))
                     }
                 },
                 dismissButton = {
@@ -2547,12 +2772,15 @@ private fun ShipmentDialogs(
         is ShipmentDialog.CloseConsignment -> {
             AlertDialog(
                 onDismissRequest = { if (!dialog.isSubmitting) onDismiss() },
+                shape = RoundedCornerShape(24.dp),
+                containerColor = Color.White,
                 title = { Text(localizedString(R.string.shipment_dialog_close_consignment_title, language)) },
                 text = { Text(localizedString(R.string.shipment_dialog_close_consignment_body, language)) },
                 confirmButton = {
-                    TextButton(
+                    Button(
                         onClick = onConfirmCloseConsignment,
-                        enabled = !dialog.isSubmitting
+                        enabled = !dialog.isSubmitting,
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2562,14 +2790,14 @@ private fun ShipmentDialogs(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = PrimaryBlue
+                                    color = Color.White
                                 )
                             }
                             Text(
                                 text = if (dialog.isSubmitting) {
                                     localizedString(R.string.shipment_submitting, language)
                                 } else {
-                                    localizedString(R.string.shipment_confirm, language)
+                                    localizedString(R.string.close_action, language)
                                 }
                             )
                         }
@@ -2580,6 +2808,71 @@ private fun ShipmentDialogs(
                         Text(localizedString(R.string.shipment_cancel, language))
                     }
                 }
+            )
+        }
+        is ShipmentDialog.EditPackage -> {
+            var fieldMenuExpanded by remember { mutableStateOf(false) }
+            var boxTypeMenuExpanded by remember { mutableStateOf(false) }
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(localizedString(R.string.shipment_edit_package_title, language)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box {
+                            OutlinedButton(onClick = { fieldMenuExpanded = true }) { Text(packageEditFieldLabel(dialog.field, language)) }
+                            DropdownMenu(expanded = fieldMenuExpanded, onDismissRequest = { fieldMenuExpanded = false },
+                                modifier = Modifier.background(Color.White)) {
+                                PackageEditField.entries.forEach { field ->
+                                    DropdownMenuItem(
+                                        text = { Text(packageEditFieldLabel(field, language), color = if (field == dialog.field) PrimaryBlue else ExecutiveInk) },
+                                        trailingIcon = if (field == dialog.field) {{ Icon(Icons.Filled.Check, contentDescription = null, tint = PrimaryBlue) }} else null,
+                                        onClick = { onUpdateEditPackageField(field); fieldMenuExpanded = false },
+                                        modifier = Modifier.background(if (field == dialog.field) PrimaryBlue.copy(alpha = 0.1f) else Color.White)
+                                    )
+                                }
+                            }
+                        }
+                        if (dialog.field == PackageEditField.TYPE) {
+                            Box {
+                                OutlinedButton(onClick = { boxTypeMenuExpanded = true }) {
+                                    Text(dialog.boxTypes.firstOrNull { it.first.toString() == dialog.value }?.second ?: localizedString(R.string.shipment_select_box_type, language))
+                                }
+                                DropdownMenu(expanded = boxTypeMenuExpanded, onDismissRequest = { boxTypeMenuExpanded = false },
+                                    modifier = Modifier.background(Color.White).heightIn(max = 360.dp)) {
+                                    dialog.boxTypes.forEach { (id, name) ->
+                                        DropdownMenuItem(
+                                            text = { Text(name, color = if (id.toString() == dialog.value) PrimaryBlue else ExecutiveInk) },
+                                            trailingIcon = if (id.toString() == dialog.value) {{ Icon(Icons.Filled.Check, contentDescription = null, tint = PrimaryBlue) }} else null,
+                                            onClick = { onUpdateEditPackageValue(id.toString()); boxTypeMenuExpanded = false },
+                                            modifier = Modifier.background(if (id.toString() == dialog.value) PrimaryBlue.copy(alpha = 0.1f) else Color.White)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = dialog.value,
+                                onValueChange = onUpdateEditPackageValue,
+                                label = { Text(packageEditFieldLabel(dialog.field, language)) },
+                                singleLine = true
+                            )
+                        }
+                        if (dialog.field == PackageEditField.TYPE) {
+                            OutlinedTextField(
+                                value = dialog.secondaryValue,
+                                onValueChange = onUpdateEditPackageSecondaryValue,
+                                label = { Text(localizedString(R.string.shipment_load_type, language)) },
+                                singleLine = true
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = onConfirmEditPackage, enabled = !dialog.isSubmitting && dialog.value.isNotBlank()) {
+                        Text(localizedString(R.string.shipment_confirm, language))
+                    }
+                },
+                dismissButton = { TextButton(onClick = onDismiss) { Text(localizedString(R.string.shipment_cancel, language)) } }
             )
         }
         is ShipmentDialog.EditShipment -> {
@@ -2725,55 +3018,57 @@ private fun PremiumDialogContainer(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 520.dp)
+                .width(minOf((LocalConfiguration.current.screenWidthDp * 0.92f).dp, 680.dp))
                 .padding(vertical = 24.dp)
                 .shadow(elevation = 20.dp, shape = RoundedCornerShape(28.dp)),
             shape = RoundedCornerShape(28.dp),
-            color = Color.White
+            color = Color(0xFFF8FBFF)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 20.dp)
+                    .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.86f).dp)
             ) {
                 // Header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.linearGradient(listOf(Color(0xFF0B2855), Color(0xFF1557C8))))
+                        .padding(horizontal = 24.dp, vertical = 24.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
                             .width(5.dp)
-                            .height(28.dp)
+                            .height(32.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(PrimaryBlue)
+                            .background(Color(0xFF7DD3FC))
                     )
                     Spacer(modifier = Modifier.width(16.dp))
                     Text(
                         text = title,
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
-                        color = ExecutiveInk,
+                        color = Color.White,
                         letterSpacing = (-0.4).sp
                     )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
-
                 // Content
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp, vertical = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     content()
                 }
 
-                Spacer(modifier = Modifier.height(30.dp))
-
                 // Buttons
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .background(Color(0xFFEDF4FF))
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2785,6 +3080,114 @@ private fun PremiumDialogContainer(
         }
     }
 }
+
+@Composable
+private fun ShipmentFormSection(number: String, title: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(PrimaryBlue),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(number, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        }
+        Text(title, color = ExecutiveInk, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        HorizontalDivider(modifier = Modifier.weight(1f), color = CardLine)
+    }
+}
+
+@Composable
+private fun ShipmentChoiceDialog(
+    language: AppLanguage,
+    title: String,
+    options: List<Pair<String, String>>,
+    selectedKey: String?,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    var query by remember(title) { mutableStateOf("") }
+    val visibleOptions = remember(options, query) {
+        val search = query.trim()
+        if (search.isEmpty()) options else options.filter { it.second.contains(search, ignoreCase = true) }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Color.White,
+            modifier = Modifier.width(minOf((LocalConfiguration.current.screenWidthDp * 0.9f).dp, 520.dp))
+        ) {
+            Column(Modifier.padding(20.dp)) {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ExecutiveInk)
+                Spacer(Modifier.height(16.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text(localizedString(R.string.choice_search, language)) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Spacer(Modifier.height(12.dp))
+                if (visibleOptions.isEmpty()) {
+                    Text(localizedString(R.string.choice_empty, language), color = ExecutiveMuted, modifier = Modifier.padding(vertical = 24.dp))
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                        items(visibleOptions, key = { it.first }) { (key, label) ->
+                            val selected = key == selectedKey
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) PrimaryBlue.copy(alpha = 0.1f) else Color.White)
+                                    .clickable { onSelect(key) }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(label, modifier = Modifier.weight(1f), color = if (selected) PrimaryBlue else ExecutiveInk,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                                if (selected) Icon(Icons.Filled.Check, contentDescription = null, tint = PrimaryBlue)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+                    Text(localizedString(R.string.choice_cancel, language))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun packageEditFieldLabel(field: PackageEditField, language: AppLanguage): String =
+    localizedString(when (field) {
+        PackageEditField.SIZE -> R.string.shipment_size
+        PackageEditField.MODEL -> R.string.shipment_model
+        PackageEditField.COLOR -> R.string.shipment_color
+        PackageEditField.SHU -> R.string.shipment_shu_label
+        PackageEditField.SSCC -> R.string.shipment_sscc_barcode_label
+        PackageEditField.TYPE -> R.string.shipment_box_type_label
+    }, language)
+
+@Composable
+private fun operationProfileLabel(profile: OperationProfile, language: AppLanguage): String =
+    localizedString(when (profile) {
+        OperationProfile.ZARA -> R.string.profile_zara
+        OperationProfile.INDITEX -> R.string.profile_inditex
+        OperationProfile.HM -> R.string.profile_hm
+        OperationProfile.MS_UPC, OperationProfile.MS_UPC_ALT -> R.string.profile_ms_upc
+        OperationProfile.DECATHLON -> R.string.profile_decathlon
+        OperationProfile.HB -> R.string.profile_hb
+        OperationProfile.TARGET -> R.string.profile_target
+        OperationProfile.LEVIS -> R.string.profile_levis
+        OperationProfile.SCOTCH_SODA -> R.string.profile_scotch_soda
+        OperationProfile.UNKNOWN -> R.string.shipment_unknown_profile
+    }, language)
 
 private fun parseShipmentDateToMillis(ymd: String): Long? {
     if (ymd.isBlank()) return null

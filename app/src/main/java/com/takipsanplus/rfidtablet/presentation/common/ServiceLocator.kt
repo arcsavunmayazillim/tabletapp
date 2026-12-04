@@ -10,6 +10,9 @@ import com.takipsanplus.rfidtablet.data.repository.ConsignmentRepository
 import com.takipsanplus.rfidtablet.data.repository.ConsignmentRepositoryImpl
 import com.takipsanplus.rfidtablet.data.repository.PackagesRepository
 import com.takipsanplus.rfidtablet.data.repository.PackagesRepositoryImpl
+import com.takipsanplus.rfidtablet.data.repository.OperationRepository
+import com.takipsanplus.rfidtablet.data.repository.OperationRepositoryImpl
+import com.takipsanplus.rfidtablet.data.repository.SupportRepository
 import com.takipsanplus.rfidtablet.domain.usecase.LoginUseCase
 
 object ServiceLocator {
@@ -20,6 +23,10 @@ object ServiceLocator {
     private val packagesRepository: PackagesRepository by lazy {
         PackagesRepositoryImpl(NetworkModule.packagesApi)
     }
+    private val operationRepository: OperationRepository by lazy {
+        OperationRepositoryImpl(NetworkModule.operationApi)
+    }
+    private val supportRepository by lazy { SupportRepository(NetworkModule.supportApi) }
 
     fun provideLoginUseCase(): LoginUseCase {
         return LoginUseCase(authRepository)
@@ -40,4 +47,6 @@ object ServiceLocator {
     fun provideConsignmentRepository(): ConsignmentRepository = consignmentRepository
 
     fun providePackagesRepository(): PackagesRepository = packagesRepository
+    fun provideOperationRepository(): OperationRepository = operationRepository
+    fun provideSupportRepository(): SupportRepository = supportRepository
 }

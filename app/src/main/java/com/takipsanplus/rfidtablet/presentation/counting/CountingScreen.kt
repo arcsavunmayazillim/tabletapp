@@ -34,9 +34,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -86,6 +89,7 @@ fun CountingScreen(
     onClearClicked: () -> Unit
 ) {
     val isWide = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
+    var showClearConfirmation by remember { androidx.compose.runtime.mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -99,7 +103,7 @@ fun CountingScreen(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Column(
@@ -140,7 +144,7 @@ fun CountingScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
-                    if (!uiState.isDeviceConnected && uiState.showDisconnectedWarning) {
+                    if (!uiState.isDeviceConnected) {
                         DisconnectedBadge(language)
                         Spacer(modifier = Modifier.height(12.dp))
                     } else if (uiState.isReading) {
@@ -163,14 +167,17 @@ fun CountingScreen(
                     CountingBottomIconBar(
                         language = language,
                         isReading = uiState.isReading,
+                        canStart = uiState.isReading || uiState.isDeviceConnected,
+                        canClear = uiState.uniqueCount > 0,
                         onStartStopClicked = onStartStopClicked,
-                        onClearClicked = onClearClicked
+                        onClearClicked = { showClearConfirmation = true }
                     )
                 }
 
                 EpcGlassPanel(
                     language = language,
                     epcs = uiState.uniqueEpcs,
+                    isDeviceConnected = uiState.isDeviceConnected,
                     modifier = Modifier
                         .weight(0.66f)
                         .fillMaxHeight()
@@ -180,7 +187,7 @@ fun CountingScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -206,7 +213,7 @@ fun CountingScreen(
 
                     Spacer(modifier = Modifier.weight(1f))
 
-                    if (!uiState.isDeviceConnected && uiState.showDisconnectedWarning) {
+                    if (!uiState.isDeviceConnected) {
                         DisconnectedBadge(language)
                     } else if (uiState.isReading) {
                         LiveReadingBadge(language = language)
@@ -221,6 +228,7 @@ fun CountingScreen(
                 ) {
                     Button(
                         onClick = onStartStopClicked,
+                        enabled = uiState.isReading || uiState.isDeviceConnected,
                         modifier = Modifier
                             .weight(0.7f)
                             .height(68.dp),
@@ -242,7 +250,8 @@ fun CountingScreen(
                     }
                     
                     Button(
-                        onClick = onClearClicked,
+                        onClick = { showClearConfirmation = true },
+                        enabled = uiState.uniqueCount > 0,
                         modifier = Modifier
                             .weight(0.3f)
                             .height(68.dp),
@@ -264,7 +273,7 @@ fun CountingScreen(
                             Icons.Filled.DeleteOutline,
                             contentDescription = localizedString(R.string.clear_action, language),
                             modifier = Modifier.size(28.dp),
-                            tint = PrimaryBlue
+                            tint = if (uiState.uniqueCount > 0) PrimaryBlue else ExecutiveMuted
                         )
                     }
                 }
@@ -310,19 +319,19 @@ fun CountingScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "—",
-                                    style = MaterialTheme.typography.displaySmall,
-                                    color = ExecutiveMuted.copy(alpha = 0.22f)
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Icon(Icons.Filled.Inventory2, contentDescription = null,
+                                    tint = PrimaryBlue.copy(alpha = 0.55f), modifier = Modifier.size(48.dp))
+                                Spacer(modifier = Modifier.height(12.dp))
                                 Text(
                                     text = localizedString(R.string.counting_empty, language),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = ExecutiveMuted,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ExecutiveInk,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier.padding(horizontal = 16.dp)
                                 )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(localizedString(if (uiState.isDeviceConnected) R.string.counting_empty_help else R.string.counting_connect_reader_help, language), color = ExecutiveMuted,
+                                    textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 16.dp))
                             }
                         }
                     } else {
@@ -364,6 +373,27 @@ fun CountingScreen(
                     }
                 }
             }
+        }
+        if (showClearConfirmation) {
+            AlertDialog(
+                onDismissRequest = { showClearConfirmation = false },
+                shape = RoundedCornerShape(24.dp),
+                containerColor = Color.White,
+                icon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = Color(0xFFB42318)) },
+                title = { Text(localizedString(R.string.counting_clear_title, language), fontWeight = FontWeight.Bold) },
+                text = { Text(localizedString(R.string.counting_clear_body, language)) },
+                confirmButton = {
+                    Button(onClick = { showClearConfirmation = false; onClearClicked() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB42318))) {
+                        Text(localizedString(R.string.clear_action, language))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearConfirmation = false }) {
+                        Text(localizedString(R.string.shipment_cancel, language))
+                    }
+                }
+            )
         }
     }
 }
@@ -525,6 +555,8 @@ private fun UniqueCountHero(
 private fun CountingBottomIconBar(
     language: AppLanguage,
     isReading: Boolean,
+    canStart: Boolean,
+    canClear: Boolean,
     onStartStopClicked: () -> Unit,
     onClearClicked: () -> Unit
 ) {
@@ -537,6 +569,7 @@ private fun CountingBottomIconBar(
     ) {
         Button(
             onClick = onStartStopClicked,
+            enabled = canStart,
             modifier = Modifier
                 .weight(1f)
                 .height(68.dp),
@@ -552,17 +585,18 @@ private fun CountingBottomIconBar(
         ) {
             Icon(
                 imageVector = if (isReading) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                contentDescription = localizedString(
-                    if (isReading) R.string.stop_action else R.string.start_action,
-                    language
-                ),
+                contentDescription = null,
                 tint = Color.White,
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(24.dp)
             )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(localizedString(if (isReading) R.string.stop_action else R.string.start_action, language),
+                color = Color.White, fontWeight = FontWeight.Bold)
         }
 
         Button(
             onClick = onClearClicked,
+            enabled = canClear,
             modifier = Modifier
                 .weight(1f)
                 .height(68.dp),
@@ -585,10 +619,12 @@ private fun CountingBottomIconBar(
         ) {
             Icon(
                 Icons.Filled.DeleteOutline,
-                contentDescription = localizedString(R.string.clear_action, language),
-                modifier = Modifier.size(28.dp),
-                tint = PrimaryBlue
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = if (canClear) PrimaryBlue else ExecutiveMuted
             )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(localizedString(R.string.clear_action, language), color = if (canClear) PrimaryBlue else ExecutiveMuted, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -597,6 +633,7 @@ private fun CountingBottomIconBar(
 private fun EpcGlassPanel(
     language: AppLanguage,
     epcs: List<String>,
+    isDeviceConnected: Boolean,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -633,19 +670,19 @@ private fun EpcGlassPanel(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "—",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = ExecutiveMuted.copy(alpha = 0.22f)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Icon(Icons.Filled.Inventory2, contentDescription = null,
+                            tint = PrimaryBlue.copy(alpha = 0.55f), modifier = Modifier.size(48.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = localizedString(R.string.counting_empty, language),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = ExecutiveMuted,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ExecutiveInk,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(localizedString(if (isDeviceConnected) R.string.counting_empty_help else R.string.counting_connect_reader_help, language), color = ExecutiveMuted,
+                            textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 16.dp))
                     }
                 }
             } else {

@@ -70,7 +70,9 @@ data class PackageZaraDataList(
     @field:SerializedName("data")
     val dataList: List<PackageEpcData>,
     val barcode: String,
-    val weight: String
+    val weight: String,
+    val color: String = "-",
+    val extraAlarmList: List<PackageEpcData> = emptyList()
 )
 
 data class PackageEpcData(
